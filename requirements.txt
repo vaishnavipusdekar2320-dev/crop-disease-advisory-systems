@@ -4,4 +4,5 @@ pillow
 numpy
 plotly
 fpdf2
+pandas
 python-dotenv

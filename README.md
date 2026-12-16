@@ -1,111 +1,62 @@
 # AI-Based Crop Disease Detection, Severity Assessment & Smart Advisory System
 
-A clean, production-ready web application built for a **3rd-Year BSc Data Science & AI** project. It combines **Google Gemini Vision (`gemini-2.5-flash`)** for accurate crop pathology diagnosis with **NumPy + Pillow HSV color segmentation** for quantitative lesion severity measurement and **fpdf2** for downloadable PDF reports.
+A research-grade, single-file **3rd-Year BSc Data Science & AI** web application combining **Google Gemini 2.5 Flash Vision** (`google-genai`), **3-Stage Explainable AI (XAI) HSV Computer Vision** (`Pillow` + `NumPy`, OpenCV-free), **Context-Aware Disease Spread Risk Scoring**, **Field History Analytics** (`Pandas` + `Plotly` + CSV), and **Exportable Clinical PDF Reports** (`fpdf2`).
 
 ---
 
-## Key Features
+## Key Capabilities
 
-- **Any-Crop Photo Diagnosis:** Drag-and-drop JPG, PNG, or WEBP crop/leaf photos, or test instantly with **3 built-in synthetic leaf samples** (Healthy Leaf, Early Blight, Severe Leaf Rust).
-- **Non-Plant Validation:** Automatically checks whether the uploaded photo is a plant/crop/leaf and displays a polite prompt if an unrelated photo is uploaded.
-- **AI Disease Detection (Gemini 2.5 Flash):** Returns guaranteed structured JSON identifying:
-  - Crop Name
-  - Disease Name (or `Healthy`)
-  - Pathogen Type (`Fungal`, `Bacterial`, `Viral`, `Pest`, `Nutrient Deficiency`, or `None`)
-  - Confidence Score & Level
-- **Data Science Severity Assessment (OpenCV-Free):** Uses pure vectorized **NumPy + Pillow** RGB-to-HSV conversion to segment healthy chlorophyll vs. chlorotic/necrotic/rust pixels, compute exact **Infected Area (%)**, classify severity (**Healthy: 0–5%**, **Mild: 5–20%**, **Moderate: 20–50%**, **Severe: >50%**), and render a visual lesion-mask overlay.
-- **Interactive Plotly Charts:** Displays a color-coded Severity Gauge and a Healthy vs. Infected Tissue breakdown bar.
-- **4-Pillar Smart Advisory System:** Actionable tabs for Immediate Action Steps, Organic Remedies, Chemical Treatments (with dosage & PPE safety warnings), and Future Prevention Tips.
-- **Downloadable PDF Report:** One-click PDF export (`fpdf2`) with Latin-1 character sanitization so reports never crash on special symbols.
+1. **3-Stage Computer Vision & XAI Pipeline (OpenCV-Free)**:
+   - Converts RGB images to HSV color space using pure vectorized NumPy.
+   - Displays **3 images side-by-side**:
+     1. **Original Leaf / Crop Image**
+     2. **Binary Lesion Mask** (isolating diseased vs. healthy tissue)
+     3. **Severity Heatmap Overlay** (semi-transparent Red/Yellow/Green infection hotspots)
+   - Interactive **Plotly Severity Gauge** (`Healthy` 0–5%, `Mild` 5–20%, `Moderate` 20–50%, `Severe` >50%) and **Leaf Pixel Composition Donut Chart** (`Healthy Green %`, `Chlorosis/Yellowing %`, `Necrosis/Browning %`).
+
+2. **Context-Aware Risk & Multilingual Advisory**:
+   - Captures **Crop Growth Stage** (`Seedling`, `Vegetative`, `Flowering`, `Fruiting`), **Recent Weather** (`Dry & Sunny`, `Warm & Humid`, `Heavy Rain/Wet`, `Cool & Damp`), and **Output Language** (`English`, `Hindi`, `Marathi`).
+   - Computes a **Disease Spread Risk Score** (`Low`, `Moderate`, `High`, `Critical`) combining Severity %, Weather × Pathogen dynamics, and Growth Stage vulnerability.
+
+3. **4-Tab Research Dashboard**:
+   - **Tab 1 — Disease Diagnosis & Severity:** Upload JPG/PNG/WEBP or test 3 built-in synthetic leaf presets (`Healthy Leaf`, `Early Blight`, `Severe Rust`), plant validation guardrail, 3-stage XAI visuals, Plotly charts, and 4-pillar Smart Advisory.
+   - **Tab 2 — Field History & Analytics:** Session scan log with KPIs (`Total Scans`, `Average Severity`, `Top Pathogen`, `High/Critical Alerts`), Plotly trend & pathogen distribution charts, and **Download Scan History (CSV)**.
+   - **Tab 3 — Exportable PDF Report:** One-click `fpdf2` A4 report embedding the Original + Severity Heatmap Overlay images, summary metrics, spread risk, and Latin-1 sanitized treatment plan (with clean English PDF support even when UI language is Hindi or Marathi).
+   - **Tab 4 — Architecture & Methodology:** Viva-ready explanation of the HSV math, XAI visuals, Spread Risk heuristic, and system pipeline.
 
 ---
 
-## Project Structure
+## Simple Flat Structure (Easy Direct GitHub Upload)
+
+All Python code lives cleanly in **`app.py`**—no `src/` subfolder required:
 
 ```text
-├── .streamlit/
-│   ├── config.toml               # Earth-tone green Streamlit UI theme
-│   └── secrets.toml.example      # Template for GEMINI_API_KEY
-├── src/
-│   ├── __init__.py
-│   ├── ai_analyzer.py            # Google Gemini 2.5 Flash Vision + Pydantic JSON schema
-│   ├── severity_assessment.py    # Pure NumPy + Pillow HSV leaf & lesion segmentation
-│   ├── sample_generator.py       # Built-in Pillow + NumPy demo leaf generator
-│   ├── charts.py                 # Plotly severity gauge & tissue breakdown charts
-│   └── pdf_report.py             # fpdf2 PDF generator with Latin-1 sanitization
-├── app.py                        # Main Streamlit application
-├── requirements.txt              # Lightweight pure/wheel dependencies (no C++ builds)
-├── .env.example                  # Local environment variable template
-├── .gitignore                    # Protects .env and .streamlit/secrets.toml
-└── README.md                     # Beginner-friendly deployment guide
+├── app.py               # Complete Streamlit application (AI + XAI CV + Charts + PDF)
+├── requirements.txt     # Cloud-safe pure/wheel packages (no C++ builds)
+└── README.md            # Setup & free Streamlit Community Cloud guide
 ```
+
+*(Optional hidden templates `.streamlit/config.toml`, `.streamlit/secrets.toml.example`, `.env.example`, and `.gitignore` are also included if you push via Git.)*
 
 ---
 
-## Step-by-Step: Deploy for FREE on Streamlit Community Cloud (Zero Local Setup!)
-
-If Windows Smart App Control blocks local Python execution—or you simply want a live shareable link for your project viva—follow these exact steps:
+## Deploy for FREE on Streamlit Community Cloud (Zero Local Setup)
 
 ### Step 1: Get a Free Google Gemini API Key
-1. Go to [Google AI Studio](https://aistudio.google.com/apikey) and sign in with your Google account.
-2. Click **Create API Key** and copy the key (it starts with `AIza...`).
-3. Keep this key private—never paste it directly into code or upload it to GitHub.
+1. Open [Google AI Studio](https://aistudio.google.com/apikey) and sign in with Google.
+2. Click **Create API Key** and copy the key (`AIza...`).
 
-### Step 2: Upload This Project to GitHub
-1. Sign in to [GitHub](https://github.com/) and click **+** → **New repository**.
-2. Name it (for example: `crop-disease-advisory-system`), keep it **Public** (required for free Streamlit Community Cloud), and click **Create repository**.
-3. Upload all files and folders in this project (`app.py`, `requirements.txt`, `README.md`, `.streamlit/`, `src/`, `.gitignore`) using either:
-   - **GitHub Web UI:** Click **uploading an existing file** and drag the project files/folders in, then click **Commit changes**.
-   - **Or Git CLI:**
-     ```bash
-     git init
-     git add .
-     git commit -m "Initial commit: Crop Disease Detection & Smart Advisory System"
-     git branch -M main
-     git remote add origin https://github.com/<YOUR-USERNAME>/<YOUR-REPO>.git
-     git push -u origin main
-     ```
+### Step 2: Upload Directly to GitHub
+1. Create a **Public** repository on [GitHub](https://github.com/) (e.g., `crop-disease-xai-advisory`).
+2. Click **uploading an existing file** and drag **`app.py`**, **`requirements.txt`**, and **`README.md`** straight into the repository, then click **Commit changes**.
 
 ### Step 3: Deploy on Streamlit Community Cloud
-1. Go to [share.streamlit.io](https://share.streamlit.io/) and sign in with your **GitHub** account.
-2. Click **Create app** (or **New app**).
-3. Select:
-   - **Repository:** `<YOUR-USERNAME>/crop-disease-advisory-system`
-   - **Branch:** `main`
-   - **Main file path:** `app.py`
-4. Before clicking Deploy (or right after under **Settings → Secrets**), click **Advanced settings**, open the **Secrets** box, and paste:
+1. Go to [share.streamlit.io](https://share.streamlit.io/) and sign in with GitHub.
+2. Click **Create app**, select your repository, branch `main`, and main file path `app.py`.
+3. Open **Advanced settings → Secrets** and add:
    ```toml
    GEMINI_API_KEY = "AIzaYourActualKeyHere"
    ```
-5. Click **Save** and **Deploy!**
-6. Within ~1–2 minutes, Streamlit Cloud will install the packages in `requirements.txt` and give you a live `https://...streamlit.app` URL ready for your presentation!
+4. Click **Deploy!** Your live app URL will be ready in ~1–2 minutes.
 
-> **Backup Option:** Even if you skip Step 3.4, the app will still launch cleanly—you can paste your Gemini API key anytime into the password box in the left **Sidebar**.
-
----
-
-## Alternative: Run in GitHub Codespaces (Cloud Browser IDE)
-
-If you want to run or edit the code in a cloud Linux environment without installing anything on Windows:
-1. Open your GitHub repository page in a browser.
-2. Click the green **Code** button → **Codespaces** tab → **Create codespace on main**.
-3. Once the terminal opens in your browser, run:
-   ```bash
-   pip install -r requirements.txt
-   export GEMINI_API_KEY="AIzaYourActualKeyHere"
-   streamlit run app.py
-   ```
-4. Click **Open in Browser** when Codespaces detects port `8501`.
-
----
-
-## Tech Stack Summary
-
-| Component | Package | Role |
-| :--- | :--- | :--- |
-| Web UI | `streamlit` | Wide layout, drag-and-drop uploader, tabs, secrets |
-| Vision AI | `google-genai` | `gemini-2.5-flash` structured JSON diagnosis & advisory |
-| Image & CV | `pillow`, `numpy` | OpenCV-free HSV color segmentation & lesion overlay |
-| Charts | `plotly` | Interactive severity gauge & healthy/infected breakdown |
-| PDF Export | `fpdf2` | Sanitized downloadable clinical diagnosis report |
-| Config | `python-dotenv` | Optional `.env` loading |
+*(Backup option: You can also paste your Gemini API key anytime into the sidebar input box inside the running app.)*
