@@ -714,35 +714,40 @@ def generate_sample_leaf(sample_key: SampleKey) -> Image.Image:
 # Stage 5: Plotly Visualizations
 # ---------------------------------------------------------------------------
 def create_severity_gauge(infected_pct: float, severity_level: str) -> go.Figure:
-    """Create a color-coded Severity Gauge chart."""
-    color_map = {"Healthy": "#2E7D32", "Mild": "#D9A404", "Moderate": "#E65100", "Severe": "#C62828"}
-    bar_color = color_map.get(severity_level, "#2E6F40")
+    """Create a color-coded Severity Gauge chart with explicit dark-safe typography."""
+    color_map = {"Healthy": "#2D6A4F", "Mild": "#D9A404", "Moderate": "#E65100", "Severe": "#C62828"}
+    bar_color = color_map.get(severity_level, "#2D6A4F")
 
     fig = go.Figure(
         go.Indicator(
             mode="gauge+number",
             value=infected_pct,
-            number={"suffix": "%", "font": {"size": 32, "color": "#1C2B1E"}},
+            number={"suffix": "%", "font": {"size": 32, "color": "#14241C"}},
             title={
                 "text": (
                     f"<b>Infected Leaf Area</b><br>"
                     f"<span style='font-size:0.85em;color:{bar_color}'>Severity: {severity_level}</span>"
                 ),
-                "font": {"size": 15, "color": "#1C2B1E"},
+                "font": {"size": 15, "color": "#14241C"},
             },
             gauge={
-                "axis": {"range": [0, 100], "tickwidth": 1, "tickcolor": "#4A5D4E"},
+                "axis": {
+                    "range": [0, 100],
+                    "tickwidth": 1,
+                    "tickcolor": "#14241C",
+                    "tickfont": {"color": "#14241C"},
+                },
                 "bar": {"color": bar_color, "thickness": 0.28},
-                "bgcolor": "#FFFFFF",
+                "bgcolor": "rgba(255, 255, 255, 0.85)",
                 "borderwidth": 1,
-                "bordercolor": "#D4DFD0",
+                "bordercolor": "rgba(45, 106, 79, 0.25)",
                 "steps": [
-                    {"range": [0, 5], "color": "#DDF2E0"},
+                    {"range": [0, 5], "color": "#D8F3DC"},
                     {"range": [5, 20], "color": "#FFF3CD"},
                     {"range": [20, 50], "color": "#FFE0B2"},
                     {"range": [50, 100], "color": "#FFCDD2"},
                 ],
-                "threshold": {"line": {"color": "#1C2B1E", "width": 3}, "thickness": 0.8, "value": infected_pct},
+                "threshold": {"line": {"color": "#14241C", "width": 3}, "thickness": 0.8, "value": infected_pct},
             },
         )
     )
@@ -750,7 +755,8 @@ def create_severity_gauge(infected_pct: float, severity_level: str) -> go.Figure
         height=270,
         margin=dict(l=20, r=20, t=55, b=10),
         paper_bgcolor="rgba(0,0,0,0)",
-        font={"family": "sans-serif", "color": "#1C2B1E"},
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="sans-serif", color="#14241C"),
     )
     return fig
 
@@ -763,7 +769,7 @@ def create_pixel_composition_chart(
     """Create a Plotly Donut chart breaking down Healthy Green, Chlorosis, and Necrosis."""
     labels = ["Healthy Green Tissue", "Chlorosis / Yellowing", "Necrosis / Browning"]
     values = [healthy_pct, chlorosis_pct, necrosis_pct]
-    colors = ["#2E7D32", "#FBC02D", "#D32F2F"]
+    colors = ["#2D6A4F", "#FBC02D", "#D32F2F"]
 
     fig = go.Figure(
         data=[
@@ -778,12 +784,20 @@ def create_pixel_composition_chart(
         ]
     )
     fig.update_layout(
-        title={"text": "<b>Leaf Pixel Composition</b>", "x": 0.5, "font": {"size": 15, "color": "#1C2B1E"}},
+        title={"text": "<b>Leaf Pixel Composition</b>", "x": 0.5, "font": {"size": 15, "color": "#14241C"}},
         height=270,
         margin=dict(l=16, r=16, t=42, b=16),
         paper_bgcolor="rgba(0,0,0,0)",
-        legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5, font={"size": 11}),
-        font={"family": "sans-serif", "color": "#1C2B1E"},
+        plot_bgcolor="rgba(0,0,0,0)",
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.05,
+            xanchor="center",
+            x=0.5,
+            font=dict(size=11, color="#14241C"),
+        ),
+        font=dict(family="sans-serif", color="#14241C"),
     )
     return fig
 
@@ -798,6 +812,7 @@ def create_history_analytics_charts(df: pd.DataFrame) -> tuple[go.Figure, go.Fig
             name="Infected Area (%)",
             marker_color="#D84315",
             text=df["Disease"],
+            textfont=dict(color="#14241C"),
             hovertemplate="Scan %{x}<br>Crop: %{customdata}<br>Infected: %{y:.1f}%<extra></extra>",
             customdata=df["Crop"],
         )
@@ -808,19 +823,36 @@ def create_history_analytics_charts(df: pd.DataFrame) -> tuple[go.Figure, go.Fig
             y=df["Risk Score"],
             name="Spread Risk Score",
             mode="lines+markers",
-            line=dict(color="#1E4D2B", width=3),
+            line=dict(color="#1B4332", width=3),
             hovertemplate="Scan %{x}<br>Risk Score: %{y}/100<extra></extra>",
         )
     )
     trend_fig.update_layout(
-        title="<b>Severity & Spread Risk Across Field Scans</b>",
+        title=dict(text="<b>Severity & Spread Risk Across Field Scans</b>", font=dict(size=15, color="#14241C")),
         height=310,
         margin=dict(l=24, r=24, t=46, b=24),
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#FFFFFF",
-        xaxis_title="Scan Sequence",
-        yaxis=dict(range=[0, 105], title="Score / Percentage"),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        plot_bgcolor="rgba(255,255,255,0.65)",
+        font=dict(family="sans-serif", color="#14241C"),
+        xaxis=dict(
+            title=dict(text="Scan Sequence", font=dict(color="#14241C")),
+            tickfont=dict(color="#14241C"),
+            gridcolor="rgba(45,106,79,0.12)",
+        ),
+        yaxis=dict(
+            range=[0, 105],
+            title=dict(text="Score / Percentage", font=dict(color="#14241C")),
+            tickfont=dict(color="#14241C"),
+            gridcolor="rgba(45,106,79,0.12)",
+        ),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
+            font=dict(color="#14241C"),
+        ),
     )
 
     pathogen_counts = df["Pathogen"].value_counts()
@@ -830,15 +862,21 @@ def create_history_analytics_charts(df: pd.DataFrame) -> tuple[go.Figure, go.Fig
                 labels=pathogen_counts.index.tolist(),
                 values=pathogen_counts.values.tolist(),
                 hole=0.45,
-                marker=dict(colors=["#2E6F40", "#E65100", "#D9A404", "#8C6239", "#C62828", "#4A8B5C"]),
+                marker=dict(
+                    colors=["#2D6A4F", "#E65100", "#D9A404", "#8C6239", "#C62828", "#40916C"],
+                    line=dict(color="#FFFFFF", width=2),
+                ),
             )
         ]
     )
     dist_fig.update_layout(
-        title="<b>Pathogen Category Distribution</b>",
+        title=dict(text="<b>Pathogen Category Distribution</b>", font=dict(size=15, color="#14241C")),
         height=310,
         margin=dict(l=20, r=20, t=46, b=20),
         paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="sans-serif", color="#14241C"),
+        legend=dict(font=dict(color="#14241C")),
     )
     return trend_fig, dist_fig
 
@@ -1070,64 +1108,309 @@ def generate_pdf_report(
 # Stage 7: Streamlit UI Helpers & Custom Theme CSS
 # ---------------------------------------------------------------------------
 def _inject_custom_css() -> None:
+    """Apply the Botanical Mesh Glow theme with guaranteed high-contrast text in Light & Dark modes."""
     st.markdown(
         """
         <style>
-            .stApp { background-color: #F7F9F5; }
-            .hero-banner {
-                background: linear-gradient(135deg, #173E22 0%, #2E6F40 60%, #4E9461 100%);
-                color: #FFFFFF;
-                padding: 1.4rem 1.85rem;
-                border-radius: 14px;
-                margin-bottom: 1.1rem;
-                box-shadow: 0 6px 20px rgba(23, 62, 34, 0.16);
+            /* 1. Botanical Mesh Glow Background */
+            .stApp {
+                background-color: #F6F8F2;
+                background-image:
+                    radial-gradient(at 10% 15%, rgba(216, 243, 220, 0.88) 0px, transparent 52%),
+                    radial-gradient(at 88% 12%, rgba(250, 243, 224, 0.92) 0px, transparent 48%),
+                    radial-gradient(at 78% 82%, rgba(183, 228, 199, 0.75) 0px, transparent 54%),
+                    radial-gradient(at 18% 85%, rgba(233, 245, 219, 0.88) 0px, transparent 50%);
+                background-attachment: fixed;
+                color: #14241C;
             }
-            .hero-banner h1 { margin: 0; font-size: 1.78rem; font-weight: 700; color: #FFFFFF; }
-            .hero-banner p { margin: 0.4rem 0 0 0; font-size: 0.96rem; color: #E8F4EB; }
+            [data-testid="stHeader"] {
+                background: rgba(246, 248, 242, 0.65) !important;
+                backdrop-filter: blur(8px);
+                -webkit-backdrop-filter: blur(8px);
+            }
+            [data-testid="stHeader"] button, [data-testid="stHeader"] svg {
+                color: #14241C !important;
+                fill: #14241C !important;
+            }
+
+            /* 2. Guaranteed Dark-Safe High-Contrast Typography */
+            .stApp .stMarkdown,
+            .stApp .stMarkdown p,
+            .stApp .stMarkdown li,
+            .stApp .stMarkdown span,
+            .stApp [data-testid="stCaptionContainer"] p,
+            .stApp [data-testid="stWidgetLabel"] label,
+            .stApp [data-testid="stWidgetLabel"] p,
+            .stApp [data-testid="stImageCaption"] {
+                color: #14241C !important;
+            }
+            .stApp h1, .stApp h2, .stApp h3, .stApp h4 {
+                color: #1B4332 !important;
+            }
+
+            /* 3. Forest Emerald Hero Banner */
+            .hero-banner {
+                background: linear-gradient(135deg, #1B4332 0%, #2D6A4F 62%, #40916C 100%);
+                color: #FFFFFF !important;
+                padding: 1.45rem 1.9rem;
+                border-radius: 16px;
+                margin-bottom: 1.15rem;
+                box-shadow: 0 10px 28px rgba(27, 67, 50, 0.20);
+                border: 1px solid rgba(255, 255, 255, 0.18);
+            }
+            .hero-banner h1 {
+                margin: 0;
+                font-size: 1.78rem;
+                font-weight: 700;
+                color: #FFFFFF !important;
+            }
+            .hero-banner p {
+                margin: 0.42rem 0 0 0;
+                font-size: 0.96rem;
+                color: #E8F5EC !important;
+            }
+
+            /* 4. Frosted White Glass Cards */
+            .metric-card,
+            .advisory-box,
+            .method-card {
+                background: rgba(255, 255, 255, 0.88);
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                border: 1px solid rgba(45, 106, 79, 0.18);
+                border-radius: 12px;
+                box-shadow: 0 8px 24px rgba(27, 67, 50, 0.06);
+                color: #14241C !important;
+            }
             .metric-card {
-                background-color: #FFFFFF;
-                border: 1px solid #DCE6D8;
-                border-left: 5px solid #2E6F40;
-                border-radius: 10px;
-                padding: 0.9rem 1.05rem;
-                box-shadow: 0 2px 8px rgba(28, 43, 30, 0.04);
+                border-left: 5px solid #2D6A4F;
+                padding: 0.95rem 1.08rem;
                 height: 100%;
             }
             .metric-label {
                 font-size: 0.74rem;
                 text-transform: uppercase;
                 letter-spacing: 0.06em;
-                color: #5A6E5D;
-                font-weight: 600;
+                color: #3A5446 !important;
+                font-weight: 700;
                 margin-bottom: 0.22rem;
             }
-            .metric-value { font-size: 1.24rem; font-weight: 700; color: #1C2B1E; line-height: 1.25; }
-            .metric-sub { font-size: 0.8rem; color: #5A6E5D; margin-top: 0.2rem; }
-            .advisory-box {
-                background-color: #FFFFFF;
-                border: 1px solid #DCE6D8;
-                border-radius: 10px;
-                padding: 1.05rem 1.25rem;
-                margin-top: 0.3rem;
-            }
-            .advisory-box ul { margin: 0.2rem 0 0 1.1rem; padding: 0; }
-            .advisory-box li { margin-bottom: 0.45rem; color: #1C2B1E; line-height: 1.5; }
-            .section-title {
-                font-size: 1.12rem;
+            .metric-value {
+                font-size: 1.24rem;
                 font-weight: 700;
-                color: #1E4D2B;
-                margin-top: 0.6rem;
+                color: #14241C !important;
+                line-height: 1.25;
+            }
+            .metric-sub {
+                font-size: 0.8rem;
+                color: #3A5446 !important;
+                margin-top: 0.2rem;
+            }
+            .advisory-box {
+                padding: 1.1rem 1.3rem;
+                margin-top: 0.35rem;
+            }
+            .advisory-box ul { margin: 0.2rem 0 0 1.15rem; padding: 0; }
+            .advisory-box li {
+                margin-bottom: 0.48rem;
+                color: #14241C !important;
+                line-height: 1.52;
+            }
+            .section-title {
+                font-size: 1.14rem;
+                font-weight: 700;
+                color: #1B4332 !important;
+                margin-top: 0.65rem;
                 margin-bottom: 0.6rem;
             }
             .method-card {
-                background-color: #FFFFFF;
-                border: 1px solid #DCE6D8;
-                border-radius: 12px;
-                padding: 1.2rem;
+                padding: 1.25rem;
                 height: 100%;
-                box-shadow: 0 2px 8px rgba(28, 43, 30, 0.04);
             }
-            .method-card h4 { color: #1E4D2B; margin-top: 0; margin-bottom: 0.45rem; }
+            .method-card h4 {
+                color: #1B4332 !important;
+                margin-top: 0;
+                margin-bottom: 0.45rem;
+            }
+            .method-card p, .method-card code {
+                color: #14241C !important;
+            }
+            .method-card code {
+                background: rgba(216, 243, 220, 0.65);
+                padding: 0.1rem 0.35rem;
+                border-radius: 5px;
+            }
+
+            /* 5. Sidebar Styling (Soft Sage/Cream + Dark Text) */
+            [data-testid="stSidebar"] {
+                background: linear-gradient(180deg, #F5F7F0 0%, #E7F2E8 55%, #DFECE2 100%) !important;
+                border-right: 1px solid rgba(45, 106, 79, 0.18);
+            }
+            [data-testid="stSidebar"] * {
+                color: #14241C !important;
+            }
+            [data-testid="stSidebar"] h1,
+            [data-testid="stSidebar"] h2,
+            [data-testid="stSidebar"] h3 {
+                color: #1B4332 !important;
+            }
+            [data-testid="stSidebar"] [data-testid="stMetric"] {
+                background: rgba(255, 255, 255, 0.85);
+                backdrop-filter: blur(8px);
+                border: 1px solid rgba(45, 106, 79, 0.16);
+                border-radius: 10px;
+                padding: 0.65rem 0.85rem;
+            }
+            [data-testid="stSidebar"] a {
+                color: #1B4332 !important;
+                font-weight: 600;
+            }
+
+            /* 6. File Uploader, Inputs & Dropdowns */
+            [data-testid="stFileUploader"] {
+                background: rgba(255, 255, 255, 0.88) !important;
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                border: 1px solid rgba(45, 106, 79, 0.18) !important;
+                border-radius: 14px !important;
+                padding: 0.85rem !important;
+                box-shadow: 0 8px 24px rgba(27, 67, 50, 0.05);
+            }
+            [data-testid="stFileUploaderDropzone"] {
+                background: rgba(247, 250, 246, 0.90) !important;
+                border: 1.5px dashed rgba(45, 106, 79, 0.42) !important;
+                border-radius: 10px !important;
+            }
+            [data-testid="stFileUploader"] *,
+            [data-testid="stFileUploaderDropzone"] * {
+                color: #14241C !important;
+            }
+            [data-testid="stFileUploaderDropzone"] button,
+            [data-testid="stFileUploaderDropzone"] button * {
+                background: #FFFFFF !important;
+                color: #1B4332 !important;
+                border-color: #2D6A4F !important;
+                border-radius: 8px !important;
+                font-weight: 600 !important;
+            }
+            [data-baseweb="select"] > div,
+            [data-baseweb="input"] > div {
+                background: rgba(255, 255, 255, 0.92) !important;
+                border: 1px solid rgba(45, 106, 79, 0.26) !important;
+                border-radius: 9px !important;
+                color: #14241C !important;
+            }
+            [data-baseweb="select"] *,
+            [data-baseweb="input"] input {
+                color: #14241C !important;
+                -webkit-text-fill-color: #14241C !important;
+            }
+            [data-baseweb="popover"],
+            [role="listbox"],
+            [role="listbox"] li {
+                background: #FFFFFF !important;
+                color: #14241C !important;
+            }
+            [role="listbox"] li:hover {
+                background: #E8F5EC !important;
+            }
+
+            /* 7. Forest Emerald Primary & Frosted Secondary Buttons */
+            button[kind="primary"],
+            button[data-testid="stBaseButton-primary"],
+            [data-testid="stDownloadButton"] button[kind="primary"],
+            [data-testid="stDownloadButton"] button[data-testid="stBaseButton-primary"] {
+                background: linear-gradient(135deg, #1B4332 0%, #2D6A4F 100%) !important;
+                color: #FFFFFF !important;
+                border: none !important;
+                border-radius: 10px !important;
+                font-weight: 600 !important;
+                box-shadow: 0 4px 14px rgba(27, 67, 50, 0.22) !important;
+            }
+            button[kind="primary"] *,
+            button[data-testid="stBaseButton-primary"] * {
+                color: #FFFFFF !important;
+            }
+            button[kind="secondary"],
+            button[data-testid="stBaseButton-secondary"] {
+                background: rgba(255, 255, 255, 0.90) !important;
+                backdrop-filter: blur(8px);
+                color: #14241C !important;
+                border: 1px solid rgba(45, 106, 79, 0.28) !important;
+                border-radius: 10px !important;
+                font-weight: 600 !important;
+            }
+            button[kind="secondary"] *,
+            button[data-testid="stBaseButton-secondary"] * {
+                color: #14241C !important;
+            }
+
+            /* 8. Tabs, Expanders, Alerts, Tables & Code */
+            [data-baseweb="tab-list"] {
+                background: rgba(255, 255, 255, 0.65);
+                backdrop-filter: blur(8px);
+                padding: 0.3rem 0.45rem;
+                border-radius: 12px;
+                border: 1px solid rgba(45, 106, 79, 0.16);
+                gap: 0.35rem;
+            }
+            [data-baseweb="tab"] {
+                color: #2B4538 !important;
+                border-radius: 8px !important;
+                padding: 0.45rem 0.85rem !important;
+            }
+            [data-baseweb="tab"] * {
+                color: inherit !important;
+            }
+            [data-baseweb="tab"][aria-selected="true"] {
+                background: rgba(255, 255, 255, 0.94) !important;
+                color: #1B4332 !important;
+                font-weight: 700 !important;
+                box-shadow: 0 2px 8px rgba(27, 67, 50, 0.08);
+            }
+            [data-baseweb="tab-highlight"] {
+                background-color: #2D6A4F !important;
+            }
+
+            [data-testid="stExpander"] {
+                background: rgba(255, 255, 255, 0.88) !important;
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                border: 1px solid rgba(45, 106, 79, 0.18) !important;
+                border-radius: 12px !important;
+                box-shadow: 0 6px 18px rgba(27, 67, 50, 0.05);
+            }
+            [data-testid="stExpander"] summary,
+            [data-testid="stExpander"] summary *,
+            [data-testid="stExpanderDetails"] * {
+                color: #14241C !important;
+            }
+
+            [data-testid="stAlert"] {
+                background: rgba(255, 255, 255, 0.90) !important;
+                backdrop-filter: blur(10px);
+                border: 1px solid rgba(45, 106, 79, 0.22) !important;
+                border-radius: 10px !important;
+            }
+            [data-testid="stAlert"] * {
+                color: #14241C !important;
+            }
+
+            [data-testid="stTable"] table,
+            [data-testid="stTable"] th,
+            [data-testid="stTable"] td {
+                background: rgba(255, 255, 255, 0.90) !important;
+                color: #14241C !important;
+                border-color: rgba(45, 106, 79, 0.16) !important;
+            }
+            [data-testid="stCode"],
+            [data-testid="stCode"] pre,
+            [data-testid="stCode"] code {
+                background: rgba(255, 255, 255, 0.90) !important;
+                color: #14241C !important;
+                border: 1px solid rgba(45, 106, 79, 0.18) !important;
+                border-radius: 12px !important;
+            }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1434,11 +1717,16 @@ def _render_tab_diagnosis(api_key: str) -> None:
 
     g_col, d_col, m_col = st.columns([1.15, 1.15, 1.0])
     with g_col:
-        st.plotly_chart(create_severity_gauge(severity.infected_pct, severity.severity_level), use_container_width=True)
+        st.plotly_chart(
+            create_severity_gauge(severity.infected_pct, severity.severity_level),
+            use_container_width=True,
+            theme=None,
+        )
     with d_col:
         st.plotly_chart(
             create_pixel_composition_chart(severity.healthy_pct, severity.chlorosis_pct, severity.necrosis_pct),
             use_container_width=True,
+            theme=None,
         )
     with m_col:
         st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
@@ -1512,9 +1800,9 @@ def _render_tab_history() -> None:
     c_left, c_right = st.columns([1.4, 1.0])
     trend_fig, dist_fig = create_history_analytics_charts(df)
     with c_left:
-        st.plotly_chart(trend_fig, use_container_width=True)
+        st.plotly_chart(trend_fig, use_container_width=True, theme=None)
     with c_right:
-        st.plotly_chart(dist_fig, use_container_width=True)
+        st.plotly_chart(dist_fig, use_container_width=True, theme=None)
 
     st.markdown('<div class="section-title">Logged Scan Records</div>', unsafe_allow_html=True)
     st.dataframe(df, use_container_width=True, hide_index=True)
