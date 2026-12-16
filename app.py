@@ -1,13 +1,14 @@
 """AI-Based Crop Disease Detection, Severity Assessment & Smart Advisory System.
 
-Single-file, farmer-friendly, production-ready Streamlit application featuring:
-  1. Silent GEMINI_API_KEY configuration (st.secrets -> environment/.env; zero user prompts)
-  2. AI-First Strict Plant Validation (gemini-2.5-flash JSON schema; stops immediately on non-crops)
-  3. Improved OpenCV-Free NumPy/Pillow HSV Segmentation (rejects neutral walls/sky/shadows)
-  4. 3-Stage XAI Visuals (Original | Binary Lesion Mask | Red/Yellow/Green Heatmap Overlay)
-  5. Farmer Tools: Live Camera Input, Root Cause ("Why It Happens"), Yield Impact & Urgency,
-     Smart Spray Dosage Calculator (Acres + Tank Size), Multilingual Output, & AI Agronomist Q&A
-  6. Field History Analytics (CSV Export), Clinical PDF Report (fpdf2 + Images), & Methodology
+Cloud-hardened, single-file Streamlit application designed for seamless deployment
+on Streamlit Community Cloud with zero runtime errors:
+  1. Silent GEMINI_API_KEY lookup (st.secrets -> os.environ)
+  2. JPEG byte encoding + automatic gemini-2.5-flash -> gemini-2.0-flash fallback
+  3. Safe JSON parsing with fence stripping & defensive .get() defaults
+  4. AI-first strict crop/leaf validation before running HSV segmentation
+  5. OpenCV-free Pillow + NumPy HSV segmentation (max 512x512, neutral bg filtered)
+  6. Farmer tools: Live Camera, Root Cause, Yield Impact, Urgency, Spray Tank Calculator,
+     Multilingual Advisory (English/Hindi/Marathi), AI Agronomist Q&A, CSV & PDF Export
 """
 
 from __future__ import annotations
@@ -20,34 +21,32 @@ import io
 import json
 import math
 import os
+import re
+import tempfile
 from typing import Any, Literal
 import unicodedata
 
-from dotenv import load_dotenv
 from fpdf import FPDF
 from google import genai
 from google.genai import types
 import numpy as np
 import pandas as pd
-from PIL import Image, ImageDraw, ImageFilter, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFilter, ImageOps, UnidentifiedImageError
 import plotly.graph_objects as go
-from pydantic import BaseModel, Field
 import streamlit as st
 
 # ---------------------------------------------------------------------------
 # Configuration & Constants
 # ---------------------------------------------------------------------------
-load_dotenv()
-
-MODEL_NAME = "gemini-2.5-flash"
-MAX_API_IMAGE_SIDE = 1024
-MAX_CV_ANALYSIS_SIDE = 512
+PRIMARY_MODEL = "gemini-2.5-flash"
+FALLBACK_MODEL = "gemini-2.0-flash"
+MAX_API_IMAGE_SIZE = (1024, 1024)
+MAX_CV_IMAGE_SIZE = (512, 512)
 
 GROWTH_STAGES = ["Seedling", "Vegetative", "Flowering", "Fruiting"]
 WEATHER_CONDITIONS = ["Dry & Sunny", "Warm & Humid", "Heavy Rain/Wet", "Cool & Damp"]
 OUTPUT_LANGUAGES = ["English", "Hindi", "Marathi"]
 
-# Standard water volume (Liters per Acre) by canopy density/growth stage
 WATER_LITERS_PER_ACRE: dict[str, float] = {
     "Seedling": 120.0,
     "Vegetative": 150.0,
@@ -98,135 +97,8 @@ st.set_page_config(
 
 
 # ---------------------------------------------------------------------------
-# Data Models (AI Vision Schema & CV Severity Results)
+# Data Classes
 # ---------------------------------------------------------------------------
-class EnglishAdvisoryFallback(BaseModel):
-    """Concise English mirror used for Latin-1 PDF export when UI language is Hindi/Marathi."""
-
-    root_cause_explanation: str = Field(default="")
-    recommended_medicine_name: str = Field(default="")
-    immediate_actions: list[str] = Field(default_factory=list)
-    organic_remedies: list[str] = Field(default_factory=list)
-    chemical_treatments: list[str] = Field(default_factory=list)
-    chemical_safety_warning: str = Field(default="")
-    prevention_tips: list[str] = Field(default_factory=list)
-
-
-class CropDiagnosisResult(BaseModel):
-    """Structured JSON schema returned by Gemini 2.5 Flash Vision."""
-
-    is_crop_or_leaf: bool = Field(
-        description=(
-            "True if the image clearly shows a crop, plant, leaf, stem, fruit, or botanical foliage "
-            "sample. False if it shows people, selfies, walls, vehicles, documents, screenshots, "
-            "animals, or non-plant objects."
-        )
-    )
-    crop_name: str = Field(
-        default="Unknown Crop",
-        description="Crop or plant species name in English (e.g., Tomato, Potato, Wheat, Rice, Cotton).",
-    )
-    disease_name: str = Field(
-        default="Unknown",
-        description="Specific disease/disorder name in English, or 'Healthy' if no disease is visible.",
-    )
-    pathogen_type: Literal[
-        "Fungal",
-        "Bacterial",
-        "Viral",
-        "Pest",
-        "Nutrient Deficiency",
-        "None",
-    ] = Field(
-        default="None",
-        description="Primary cause category. Use 'None' if the plant is healthy.",
-    )
-    confidence_score: int = Field(default=0, ge=0, le=100)
-    confidence_label: Literal["High", "Medium", "Low"] = Field(default="Medium")
-    yield_loss_risk_pct: int = Field(
-        default=0,
-        ge=0,
-        le=100,
-        description="Estimated crop yield impact risk percentage (0 to 100) if untreated.",
-    )
-    action_urgency: Literal[
-        "Act within 24-48 hours",
-        "Act within 3-5 days",
-        "Routine Monitoring",
-    ] = Field(
-        default="Routine Monitoring",
-        description="Farmer-friendly intervention urgency window.",
-    )
-    root_cause_explanation: str = Field(
-        default="",
-        description=(
-            "Simple, clear 2-3 sentence explanation for a farmer of why this condition happened "
-            "(pathogen, weather, humidity, moisture, or soil triggers) in the requested output language."
-        ),
-    )
-    visual_symptoms: list[str] = Field(
-        default_factory=list,
-        description="2 to 4 concise visual symptoms observed on the leaf (in requested output language).",
-    )
-    immediate_actions: list[str] = Field(
-        default_factory=list,
-        description="3 to 5 practical 'What to Do Today' steps (in requested output language).",
-    )
-    organic_remedies: list[str] = Field(
-        default_factory=list,
-        description="3 to 5 low-cost organic or home-made remedies (in requested output language).",
-    )
-    recommended_medicine_name: str = Field(
-        default="No spray required",
-        description=(
-            "Primary generic chemical or biological active ingredient name (e.g., 'Mancozeb 75% WP', "
-            "'Copper Oxychloride 50% WP', 'Azoxystrobin', or 'No spray required' if healthy/viral)."
-        ),
-    )
-    dosage_per_liter: float = Field(
-        default=0.0,
-        ge=0.0,
-        le=50.0,
-        description="Recommended spray dosage numeric quantity per 1 liter of water (0.0 if no spray needed).",
-    )
-    dosage_unit: Literal["ml", "g"] = Field(
-        default="ml",
-        description="Unit for dosage_per_liter ('ml' for liquids, 'g' for wettable powders/granules).",
-    )
-    pre_harvest_interval_days: int = Field(
-        default=0,
-        ge=0,
-        le=60,
-        description="Safe waiting period in days between spraying and harvesting.",
-    )
-    chemical_treatments: list[str] = Field(
-        default_factory=list,
-        description=(
-            "2 to 4 clear chemical treatment notes listing generic medicine names and dosage per liter "
-            "(in requested output language)."
-        ),
-    )
-    chemical_safety_warning: str = Field(
-        default=(
-            "Wear gloves and a face mask while mixing or spraying, follow label instructions, "
-            "and observe the pre-harvest waiting period before picking produce."
-        ),
-        description="Harvest safety & PPE warning in requested output language.",
-    )
-    prevention_tips: list[str] = Field(
-        default_factory=list,
-        description="3 to 5 prevention practices for next season (in requested output language).",
-    )
-    english_advisory_for_pdf: EnglishAdvisoryFallback = Field(
-        default_factory=EnglishAdvisoryFallback,
-        description=(
-            "When requested output language is Hindi or Marathi, provide concise English translations "
-            "of root_cause_explanation, recommended_medicine_name, immediate_actions, organic_remedies, "
-            "chemical_treatments, chemical_safety_warning, and prevention_tips for PDF export. Leave empty for English."
-        ),
-    )
-
-
 @dataclass
 class SeverityAnalysis:
     """Quantitative 3-stage HSV segmentation outputs and visual masks."""
@@ -259,80 +131,226 @@ class SpreadRiskResult:
 
 
 # ---------------------------------------------------------------------------
-# Stage 1: Silent API Key Resolution & AI-First Gemini Vision Analyzer
+# Stage 1: Silent API Key Lookup & Bulletproof Gemini Vision Integration
 # ---------------------------------------------------------------------------
 def get_silent_api_key() -> str:
-    """Silently read GEMINI_API_KEY from st.secrets first, then environment/.env."""
+    """Silently read GEMINI_API_KEY from st.secrets first, then os.environ."""
+    raw_key = ""
     try:
-        secret_val = st.secrets.get("GEMINI_API_KEY")
-        if secret_val:
-            cleaned = str(secret_val).strip()
-            if cleaned and cleaned != "your-google-gemini-api-key-here":
-                return cleaned
-    except Exception:  # noqa: BLE001 - st.secrets may raise when no secrets.toml exists
-        pass
+        raw_key = str(st.secrets.get("GEMINI_API_KEY", "") or "")
+    except Exception:  # noqa: BLE001 - st.secrets raises if no secrets file exists
+        raw_key = ""
 
-    env_val = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    if env_val and env_val != "your-google-gemini-api-key-here":
-        return env_val
+    cleaned = raw_key.strip().strip('"').strip("'").strip()
+    if cleaned and cleaned != "your-google-gemini-api-key-here":
+        return cleaned
+
+    try:
+        env_raw = str(os.environ.get("GEMINI_API_KEY", "") or "")
+        env_cleaned = env_raw.strip().strip('"').strip("'").strip()
+        if env_cleaned and env_cleaned != "your-google-gemini-api-key-here":
+            return env_cleaned
+    except Exception:  # noqa: BLE001
+        pass
 
     return ""
 
 
-def _prepare_api_image(image: Image.Image) -> Image.Image:
-    """Convert image to RGB and resize smoothly for fast Gemini Vision inference."""
-    rgb_image = image.convert("RGB")
-    width, height = rgb_image.size
-    max_dim = max(width, height)
-    if max_dim > MAX_API_IMAGE_SIDE:
-        scale = MAX_API_IMAGE_SIDE / float(max_dim)
-        rgb_image = rgb_image.resize(
-            (max(1, int(width * scale)), max(1, int(height * scale))),
-            Image.Resampling.LANCZOS,
-        )
-    return rgb_image
+def _encode_image_to_jpeg_part(image: Image.Image) -> types.Part:
+    """Normalize orientation/RGB, cap at 1024x1024, and encode as JPEG bytes Part."""
+    normalized = ImageOps.exif_transpose(image).convert("RGB")
+    normalized.thumbnail(MAX_API_IMAGE_SIZE, Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    normalized.save(buf, format="JPEG", quality=90)
+    return types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg")
 
 
-def _build_gemini_prompt(
-    growth_stage: str,
-    weather: str,
-    output_language: str,
-) -> str:
-    """Construct an AI-first validation + farmer-friendly pathology prompt."""
+def _strip_json_fences(text: str) -> str:
+    """Remove optional ```json ... ``` markdown wrappers before json.loads."""
+    cleaned = (text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
+def _safe_bool(val: Any, default: bool = False) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() in {"true", "1", "yes"}
+    return default
+
+
+def _safe_int(val: Any, default: int = 0, low: int = 0, high: int = 100) -> int:
+    try:
+        parsed = int(round(float(val)))
+        return max(low, min(high, parsed))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(val: Any, default: float = 0.0, low: float = 0.0, high: float = 100.0) -> float:
+    try:
+        parsed = float(val)
+        return max(low, min(high, parsed))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_str(val: Any, default: str = "") -> str:
+    if val is None:
+        return default
+    txt = str(val).strip()
+    return txt if txt else default
+
+
+def _safe_str_list(val: Any) -> list[str]:
+    if isinstance(val, list):
+        return [str(item).strip() for item in val if str(item).strip()]
+    if isinstance(val, str) and val.strip():
+        return [val.strip()]
+    return []
+
+
+def _normalize_diagnosis_dict(raw: Any) -> dict[str, Any]:
+    """Normalize arbitrary JSON dict using .get() defaults so KeyError is impossible."""
+    d = raw if isinstance(raw, dict) else {}
+
+    valid_pathogens = {"Fungal", "Bacterial", "Viral", "Pest", "Nutrient Deficiency", "None"}
+    pathogen = _safe_str(d.get("pathogen_type"), "None")
+    if pathogen not in valid_pathogens:
+        pathogen = "None"
+
+    valid_conf = {"High", "Medium", "Low"}
+    conf_label = _safe_str(d.get("confidence_label"), "Medium")
+    if conf_label not in valid_conf:
+        conf_label = "Medium"
+
+    valid_urgencies = {"Act within 24-48 hours", "Act within 3-5 days", "Routine Monitoring"}
+    urgency = _safe_str(d.get("action_urgency"), "Routine Monitoring")
+    if urgency not in valid_urgencies:
+        urgency = "Routine Monitoring"
+
+    unit = _safe_str(d.get("dosage_unit"), "ml").lower()
+    if unit not in {"ml", "g"}:
+        unit = "ml"
+
+    raw_fallback = d.get("english_advisory_for_pdf")
+    fb = raw_fallback if isinstance(raw_fallback, dict) else {}
+
+    return {
+        "is_crop_or_leaf": _safe_bool(d.get("is_crop_or_leaf"), False),
+        "crop_name": _safe_str(d.get("crop_name"), "Unknown Crop"),
+        "disease_name": _safe_str(d.get("disease_name"), "Unknown"),
+        "pathogen_type": pathogen,
+        "confidence_score": _safe_int(d.get("confidence_score"), 0, 0, 100),
+        "confidence_label": conf_label,
+        "yield_loss_risk_pct": _safe_int(d.get("yield_loss_risk_pct"), 0, 0, 100),
+        "action_urgency": urgency,
+        "root_cause_explanation": _safe_str(
+            d.get("root_cause_explanation"),
+            "Triggered by environmental moisture, temperature stress, or local pathogen presence.",
+        ),
+        "visual_symptoms": _safe_str_list(d.get("visual_symptoms")),
+        "immediate_actions": _safe_str_list(d.get("immediate_actions")),
+        "organic_remedies": _safe_str_list(d.get("organic_remedies")),
+        "recommended_medicine_name": _safe_str(d.get("recommended_medicine_name"), "No chemical spray required"),
+        "dosage_per_liter": _safe_float(d.get("dosage_per_liter"), 0.0, 0.0, 50.0),
+        "dosage_unit": unit,
+        "pre_harvest_interval_days": _safe_int(d.get("pre_harvest_interval_days"), 0, 0, 60),
+        "chemical_treatments": _safe_str_list(d.get("chemical_treatments")),
+        "chemical_safety_warning": _safe_str(
+            d.get("chemical_safety_warning"),
+            "Wear gloves and a face mask while spraying, follow label rates, and observe harvest waiting periods.",
+        ),
+        "prevention_tips": _safe_str_list(d.get("prevention_tips")),
+        "english_advisory_for_pdf": {
+            "root_cause_explanation": _safe_str(fb.get("root_cause_explanation")),
+            "recommended_medicine_name": _safe_str(fb.get("recommended_medicine_name")),
+            "immediate_actions": _safe_str_list(fb.get("immediate_actions")),
+            "organic_remedies": _safe_str_list(fb.get("organic_remedies")),
+            "chemical_treatments": _safe_str_list(fb.get("chemical_treatments")),
+            "chemical_safety_warning": _safe_str(fb.get("chemical_safety_warning")),
+            "prevention_tips": _safe_str_list(fb.get("prevention_tips")),
+        },
+    }
+
+
+def _build_gemini_prompt(growth_stage: str, weather: str, output_language: str) -> str:
+    """Build strict JSON instruction prompt for crop validation and farmer advisory."""
     bilingual_rule = (
         "Since Output Language is English, leave english_advisory_for_pdf fields empty."
         if output_language == "English"
         else (
-            f"IMPORTANT: Write root_cause_explanation, visual_symptoms, immediate_actions, "
-            f"organic_remedies, chemical_treatments, chemical_safety_warning, and prevention_tips "
-            f"in natural, simple farmer-friendly {output_language} (Devanagari script). "
-            f"ALSO populate english_advisory_for_pdf with concise English translations of those fields "
-            f"so the downloadable PDF report remains clean and readable."
+            f"Write root_cause_explanation, visual_symptoms, immediate_actions, organic_remedies, "
+            f"chemical_treatments, chemical_safety_warning, and prevention_tips in simple, natural "
+            f"{output_language} (Devanagari script). Also populate english_advisory_for_pdf with concise "
+            f"English translations of those exact fields for PDF export."
         )
     )
     return (
-        "You are an expert agricultural plant pathologist and friendly rural extension advisor.\n\n"
-        "STEP 1 — STRICT CROP / LEAF VALIDATION:\n"
-        "Inspect the image carefully. Set is_crop_or_leaf=true ONLY if it clearly shows a crop, plant, "
-        "leaf, stem, fruit, or botanical leaf sample (clean isolated leaves or botanical leaf samples count as true). "
-        "If the image shows people, faces, hands without a crop, rooms, walls, furniture, vehicles, animals, "
-        "documents, or screenshots, set is_crop_or_leaf=false immediately.\n\n"
-        "STEP 2 — FARMER-FRIENDLY DIAGNOSIS & PRACTICAL PLAN (when is_crop_or_leaf=true):\n"
-        f"- Field Context: Growth Stage = {growth_stage}; Recent Weather = {weather}.\n"
-        "- Identify crop_name and disease_name (or 'Healthy') in English.\n"
-        "- Classify pathogen_type strictly as: Fungal, Bacterial, Viral, Pest, Nutrient Deficiency, or None.\n"
-        "- Estimate yield_loss_risk_pct (0 to 100) if untreated and action_urgency strictly as one of: "
-        "'Act within 24-48 hours', 'Act within 3-5 days', or 'Routine Monitoring'.\n"
-        "- Write root_cause_explanation explaining simply why this happens (weather, moisture, soil, or pathogen).\n"
-        "- Provide practical immediate_actions ('What to Do Today'), low-cost organic_remedies, and prevention_tips.\n"
-        "- For chemical control: specify a standard generic recommended_medicine_name (not brand-locked), "
-        "a realistic dosage_per_liter (e.g., 2.0) with dosage_unit ('ml' or 'g'), pre_harvest_interval_days, "
-        "chemical_treatments (with dosage per liter of water), and chemical_safety_warning.\n"
-        "- If the plant is Healthy (or Viral with no chemical cure), set dosage_per_liter=0.0 and "
+        "You are an expert agricultural plant pathologist and farmer extension advisor.\n"
+        "Return ONLY a valid JSON object matching this exact structure (no markdown, no extra text):\n"
+        "{\n"
+        '  "is_crop_or_leaf": true or false,\n'
+        '  "crop_name": "Tomato",\n'
+        '  "disease_name": "Early Blight" or "Healthy",\n'
+        '  "pathogen_type": "Fungal" | "Bacterial" | "Viral" | "Pest" | "Nutrient Deficiency" | "None",\n'
+        '  "confidence_score": 0 to 100,\n'
+        '  "confidence_label": "High" | "Medium" | "Low",\n'
+        '  "yield_loss_risk_pct": 0 to 100,\n'
+        '  "action_urgency": "Act within 24-48 hours" | "Act within 3-5 days" | "Routine Monitoring",\n'
+        '  "root_cause_explanation": "2-3 simple sentences explaining why this occurred",\n'
+        '  "visual_symptoms": ["symptom 1", "symptom 2"],\n'
+        '  "immediate_actions": ["step 1", "step 2", "step 3"],\n'
+        '  "organic_remedies": ["remedy 1", "remedy 2", "remedy 3"],\n'
+        '  "recommended_medicine_name": "Generic active ingredient or No chemical spray required",\n'
+        '  "dosage_per_liter": 2.0,\n'
+        '  "dosage_unit": "ml" or "g",\n'
+        '  "pre_harvest_interval_days": 7,\n'
+        '  "chemical_treatments": ["treatment note with dosage per liter"],\n'
+        '  "chemical_safety_warning": "PPE & harvest safety reminder",\n'
+        '  "prevention_tips": ["tip 1", "tip 2", "tip 3"],\n'
+        '  "english_advisory_for_pdf": {\n'
+        '    "root_cause_explanation": "",\n'
+        '    "recommended_medicine_name": "",\n'
+        '    "immediate_actions": [],\n'
+        '    "organic_remedies": [],\n'
+        '    "chemical_treatments": [],\n'
+        '    "chemical_safety_warning": "",\n'
+        '    "prevention_tips": []\n'
+        "  }\n"
+        "}\n\n"
+        "RULES:\n"
+        "1. Set is_crop_or_leaf=true ONLY if the photo clearly depicts a crop, plant, leaf, stem, fruit, "
+        "or botanical leaf sample. If it shows people, walls, furniture, vehicles, animals, text, or non-plant "
+        "items, set is_crop_or_leaf=false.\n"
+        f"2. Field Context: Crop Growth Stage = {growth_stage}; Recent Weather = {weather}.\n"
+        "3. If Healthy or Viral with no chemical cure, set dosage_per_liter=0.0 and "
         "recommended_medicine_name='No chemical spray required'.\n"
-        f"- {bilingual_rule}\n"
-        "- Never include emojis in any field."
+        f"4. {bilingual_rule}\n"
+        "5. Do not include emojis anywhere."
     )
+
+
+def _generate_with_model_fallback(
+    client: genai.Client,
+    contents: Any,
+    config: types.GenerateContentConfig,
+) -> Any:
+    """Try primary model (gemini-2.5-flash) and retry once with gemini-2.0-flash on error."""
+    try:
+        return client.models.generate_content(
+            model=PRIMARY_MODEL,
+            contents=contents,
+            config=config,
+        )
+    except Exception:  # noqa: BLE001 - intentional single fallback to gemini-2.0-flash
+        return client.models.generate_content(
+            model=FALLBACK_MODEL,
+            contents=contents,
+            config=config,
+        )
 
 
 def analyze_crop_image(
@@ -342,52 +360,46 @@ def analyze_crop_image(
     weather: str,
     output_language: str,
 ) -> dict[str, Any]:
-    """Call Gemini 2.5 Flash Vision first with strict JSON Schema output."""
+    """Call Gemini Vision with JPEG Part + safe JSON parsing and automatic model fallback."""
     if not api_key:
         return {
             "success": False,
-            "error": "AI Diagnosis service is temporarily unavailable. Please try again later.",
+            "error": "AI Diagnosis service is not configured yet. Please contact the administrator.",
+            "is_config_missing": True,
             "data": None,
         }
 
     try:
         client = genai.Client(api_key=api_key)
-        prepared_img = _prepare_api_image(image)
+        image_part = _encode_image_to_jpeg_part(image)
         prompt = _build_gemini_prompt(
             growth_stage=growth_stage,
             weather=weather,
             output_language=output_language,
         )
 
-        response = client.models.generate_content(
-            model=MODEL_NAME,
-            contents=[prepared_img, prompt],
+        response = _generate_with_model_fallback(
+            client=client,
+            contents=[image_part, prompt],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=CropDiagnosisResult,
                 temperature=0.2,
             ),
         )
 
-        parsed = getattr(response, "parsed", None)
-        if parsed is not None:
-            result_dict = parsed.model_dump()
-        elif getattr(response, "text", None):
-            raw_json = json.loads(response.text)
-            result_dict = CropDiagnosisResult.model_validate(raw_json).model_dump()
-        else:
-            return {
-                "success": False,
-                "error": "AI Diagnosis service is temporarily unavailable. Please try again later.",
-                "data": None,
-            }
+        raw_text = _strip_json_fences(getattr(response, "text", "") or "")
+        if not raw_text:
+            raise ValueError("Empty response received from Gemini Vision API.")
 
-        return {"success": True, "error": None, "data": result_dict}
+        parsed_json = json.loads(raw_text)
+        normalized = _normalize_diagnosis_dict(parsed_json)
+        return {"success": True, "error": None, "is_config_missing": False, "data": normalized}
 
-    except Exception:  # noqa: BLE001 - never expose raw API/key details to farmers
+    except Exception as exc:  # noqa: BLE001
         return {
             "success": False,
-            "error": "AI Diagnosis service is temporarily unavailable. Please try again later.",
+            "error": f"AI Diagnosis Error: {exc}",
+            "is_config_missing": False,
             "data": None,
         }
 
@@ -404,57 +416,50 @@ def ask_ai_agronomist(
 ) -> tuple[bool, str]:
     """Answer follow-up farmer questions grounded in the diagnosed crop & field conditions."""
     if not api_key:
-        return False, "AI Diagnosis service is temporarily unavailable. Please try again later."
+        return False, "AI Diagnosis service is not configured yet. Please contact the administrator."
 
     cleaned_q = (question or "").strip()
     if not cleaned_q:
-        return False, "Please type a question first."
+        return False, "Please enter a question first."
 
     prompt = (
-        "You are a helpful agricultural extension agronomist talking directly to a farmer "
-        "about their diagnosed crop.\n\n"
-        f"Diagnosed Case:\n"
+        "You are a helpful agricultural extension agronomist answering a farmer's follow-up question.\n\n"
+        f"Active Diagnosis:\n"
         f"- Crop: {diagnosis.get('crop_name', 'Unknown')}\n"
         f"- Condition: {diagnosis.get('disease_name', 'Unknown')} ({diagnosis.get('pathogen_type', 'None')})\n"
-        f"- Measured Severity: {severity.infected_pct:.1f}% infected ({severity.severity_level}; "
+        f"- Severity: {severity.infected_pct:.1f}% infected ({severity.severity_level}; "
         f"Chlorosis {severity.chlorosis_pct:.1f}%, Necrosis {severity.necrosis_pct:.1f}%)\n"
         f"- Spread Risk: {spread_risk.risk_level} ({spread_risk.risk_score}/100)\n"
         f"- Yield Impact Risk: {diagnosis.get('yield_loss_risk_pct', 0)}% | "
         f"Urgency: {diagnosis.get('action_urgency', 'Routine Monitoring')}\n"
         f"- Recommended Medicine: {diagnosis.get('recommended_medicine_name', 'None')} "
         f"({diagnosis.get('dosage_per_liter', 0)} {diagnosis.get('dosage_unit', 'ml')}/L)\n"
-        f"- Field Conditions: Growth Stage = {growth_stage}, Recent Weather = {weather}\n\n"
-        f"Farmer's Question: {cleaned_q}\n\n"
-        f"Give a clear, practical, easy-to-follow answer (3-6 sentences or bullet points) in {output_language}. "
-        "Include safety advice if mentioning chemical sprays. Do not use emojis."
+        f"- Field Context: Growth Stage = {growth_stage}, Weather = {weather}\n\n"
+        f"Farmer Question: {cleaned_q}\n\n"
+        f"Reply clearly in 3-5 practical sentences or bullet points in {output_language}. "
+        "Include safety reminders if discussing sprays. Do not use emojis."
     )
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=MODEL_NAME,
+        response = _generate_with_model_fallback(
+            client=client,
             contents=prompt,
             config=types.GenerateContentConfig(temperature=0.3),
         )
         answer = (getattr(response, "text", None) or "").strip()
         if not answer:
-            return False, "AI Diagnosis service is temporarily unavailable. Please try again later."
+            return False, "AI Diagnosis Error: Received an empty response from the agronomist model."
         return True, answer
-    except Exception:  # noqa: BLE001
-        return False, "AI Diagnosis service is temporarily unavailable. Please try again later."
+    except Exception as exc:  # noqa: BLE001
+        return False, f"AI Diagnosis Error: {exc}"
 
 
 # ---------------------------------------------------------------------------
-# Stage 2: Improved OpenCV-Free HSV Segmentation (Neutral Background Rejection)
+# Stage 2: OpenCV-Free HSV Segmentation (Max 512x512, Neutral Bg Filtered)
 # ---------------------------------------------------------------------------
 def rgb_to_hsv_numpy(rgb_array: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorized RGB (uint8 HxWx3) to HSV conversion in pure NumPy.
-
-    Returns:
-      h: Hue in [0, 360) degrees
-      s: Saturation in [0, 1]
-      v: Value (brightness) in [0, 1]
-    """
+    """Vectorized RGB (uint8 HxWx3) to HSV conversion in pure NumPy."""
     arr = rgb_array.astype(np.float32) / 255.0
     r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
 
@@ -488,7 +493,7 @@ def _compute_interior_envelope(seed_mask: np.ndarray) -> np.ndarray:
 
 
 def _dilate_mask(mask: np.ndarray, radius: int = 5) -> np.ndarray:
-    """Fast pure-NumPy morphological dilation to constrain lesion spots near plant tissue."""
+    """Pure-NumPy morphological dilation to keep lesion spots anchored near leaf tissue."""
     dilated = mask.copy()
     for _ in range(radius):
         padded = np.pad(dilated, pad_width=1, mode="constant", constant_values=False)
@@ -530,38 +535,21 @@ def classify_severity(infected_pct: float) -> tuple[str, str]:
 
 
 def assess_leaf_severity_xai(image: Image.Image) -> SeverityAnalysis:
-    """Segment leaf tissue via HSV thresholds while rejecting neutral walls/sky/black backgrounds.
-
-    Infected Area % = (Diseased Leaf Pixels / Total Leaf Pixels) * 100
-    """
-    rgb_img = image.convert("RGB")
-    width, height = rgb_img.size
-    max_dim = max(width, height)
-    if max_dim > MAX_CV_ANALYSIS_SIDE:
-        scale = MAX_CV_ANALYSIS_SIDE / float(max_dim)
-        rgb_img = rgb_img.resize(
-            (max(1, int(width * scale)), max(1, int(height * scale))),
-            Image.Resampling.BILINEAR,
-        )
+    """Segment leaf pixels via HSV thresholds (max 512x512, neutral background filtered)."""
+    rgb_img = ImageOps.exif_transpose(image).convert("RGB")
+    rgb_img.thumbnail(MAX_CV_IMAGE_SIZE, Image.Resampling.BILINEAR)
 
     rgb_arr = np.asarray(rgb_img, dtype=np.uint8)
     h, s, v = rgb_to_hsv_numpy(rgb_arr)
 
-    # Reject neutral white/gray/black walls & shadows + sky/blue/magenta background hues
     neutral_bg = (s < 0.16) | (v < 0.06) | ((s < 0.22) & (v > 0.86))
     sky_or_blue_bg = (h >= 170.0) & (h <= 335.0)
     valid_plant_color = (~neutral_bg) & (~sky_or_blue_bg)
 
-    # 1) Healthy chlorophyll green (66 deg - 166 deg)
     healthy_mask = valid_plant_color & (h >= 66.0) & (h <= 166.0) & (s >= 0.17) & (v >= 0.12)
-
-    # 2) Chlorosis / yellowing / early stress (34 deg - 66 deg)
     chlorosis_mask = valid_plant_color & (h >= 34.0) & (h < 66.0) & (s >= 0.17) & (v >= 0.15)
-
-    # 3) Chromatic necrosis / rust / brown blight (< 34 deg or > 335 deg)
     chromatic_necrosis = valid_plant_color & ((h < 34.0) | (h > 335.0)) & (s >= 0.17) & (v >= 0.09)
 
-    # Constrain dark necrotic spots & pale powdery patches strictly to enclosed interior near green/yellow leaf tissue
     leaf_anchor = healthy_mask | chlorosis_mask | chromatic_necrosis
     interior_mask = _compute_interior_envelope(leaf_anchor)
     near_leaf = _dilate_mask(healthy_mask | chlorosis_mask, radius=6)
@@ -585,9 +573,10 @@ def assess_leaf_severity_xai(image: Image.Image) -> SeverityAnalysis:
     total_leaf_pixels = healthy_pixels + infected_pixels
 
     if total_leaf_pixels > 0:
-        chlorosis_pct = round((chlorosis_pixels / total_leaf_pixels) * 100.0, 2)
-        necrosis_pct = round((necrosis_pixels / total_leaf_pixels) * 100.0, 2)
-        infected_pct = round((infected_pixels / total_leaf_pixels) * 100.0, 2)
+        safe_total = max(total_leaf_pixels, 1)
+        chlorosis_pct = round((chlorosis_pixels / safe_total) * 100.0, 2)
+        necrosis_pct = round((necrosis_pixels / safe_total) * 100.0, 2)
+        infected_pct = round((infected_pixels / safe_total) * 100.0, 2)
         healthy_pct = round(max(0.0, 100.0 - infected_pct), 2)
     else:
         chlorosis_pct = 0.0
@@ -597,7 +586,7 @@ def assess_leaf_severity_xai(image: Image.Image) -> SeverityAnalysis:
 
     severity_level, severity_color = classify_severity(infected_pct)
 
-    # Visual 2: Binary Lesion Mask (White = Diseased Tissue, Charcoal = Healthy/BG)
+    # Visual 2: Binary Lesion Mask
     binary_arr = np.full_like(rgb_arr, fill_value=14, dtype=np.uint8)
     binary_arr[healthy_mask] = np.array([34, 54, 40], dtype=np.uint8)
     binary_arr[infected_mask] = np.array([255, 255, 255], dtype=np.uint8)
@@ -645,7 +634,7 @@ def assess_leaf_severity_xai(image: Image.Image) -> SeverityAnalysis:
 
 
 # ---------------------------------------------------------------------------
-# Stage 3: Context-Aware Spread Risk & Smart Spray Dosage Calculator
+# Stage 3: Context-Aware Spread Risk & Smart Spray Tank Calculator
 # ---------------------------------------------------------------------------
 def compute_spread_risk(
     infected_pct: float,
@@ -685,8 +674,8 @@ def compute_spread_risk(
         level, color = "Low", "#2D6A4F"
 
     rationale = (
-        f"Based on {infected_pct:.1f}% infected leaf area, {pathogen_type.lower()} spread under "
-        f"'{weather}' weather, and {growth_stage.lower()} crop stage."
+        f"Based on {infected_pct:.1f}% infected leaf area, {pathogen_type.lower()} dynamics under "
+        f"'{weather}' weather, and {growth_stage.lower()} stage."
     )
     return SpreadRiskResult(risk_level=level, risk_score=score, risk_color=color, rationale=rationale)
 
@@ -701,9 +690,10 @@ def compute_spray_plan(
     """Calculate total water volume, sprayer tanks needed, and total medicine quantity."""
     water_per_acre = WATER_LITERS_PER_ACRE.get(growth_stage, 150.0)
     total_water_l = round(field_acres * water_per_acre, 1)
-    exact_tanks = total_water_l / max(1.0, tank_size_liters)
+    safe_tank = max(1.0, tank_size_liters)
+    exact_tanks = total_water_l / safe_tank
     whole_tanks = int(math.ceil(exact_tanks))
-    dose_per_tank = round(dosage_per_liter * tank_size_liters, 1)
+    dose_per_tank = round(dosage_per_liter * safe_tank, 1)
     total_medicine = round(dosage_per_liter * total_water_l, 1)
 
     if dosage_unit == "g" and total_medicine >= 1000.0:
@@ -838,7 +828,7 @@ def generate_sample_leaf(sample_key: SampleKey) -> Image.Image:
 
 
 # ---------------------------------------------------------------------------
-# Stage 5: Plotly Visualizations (Transparent + Dark-Text Guaranteed)
+# Stage 5: Plotly Visualizations (Transparent + Dark Text #14241C)
 # ---------------------------------------------------------------------------
 def create_severity_gauge(infected_pct: float, severity_level: str) -> go.Figure:
     """Create a color-coded Severity Gauge chart."""
@@ -1009,31 +999,16 @@ def create_history_analytics_charts(df: pd.DataFrame) -> tuple[go.Figure, go.Fig
 
 
 # ---------------------------------------------------------------------------
-# Stage 6: Exportable PDF Report Generator (fpdf2 + Embedded Images)
+# Stage 6: Exportable PDF Report Generator (fpdf2 + tempfile + latin-1 safe)
 # ---------------------------------------------------------------------------
 def sanitize_pdf_text(text: Any, fallback: str = "") -> str:
-    """Safely convert any text to Latin-1 for built-in fpdf2 fonts without crashing."""
+    """Safely normalize text to Latin-1 using replace so fpdf2 never crashes."""
     raw = str(text or "")
     for src, target in _UNICODE_REPLACEMENTS.items():
         raw = raw.replace(src, target)
     normalized = unicodedata.normalize("NFKD", raw)
-    cleaned = normalized.encode("latin-1", errors="ignore").decode("latin-1").strip()
+    cleaned = normalized.encode("latin-1", "replace").decode("latin-1").strip()
     return cleaned if cleaned else fallback
-
-
-def _pil_to_png_stream(img: Image.Image, max_side: int = 640) -> io.BytesIO:
-    """Convert a PIL image to an in-memory PNG stream for fpdf2 embedding."""
-    rgb = img.convert("RGB")
-    if max(rgb.size) > max_side:
-        scale = max_side / float(max(rgb.size))
-        rgb = rgb.resize(
-            (max(1, int(rgb.width * scale)), max(1, int(rgb.height * scale))),
-            Image.Resampling.LANCZOS,
-        )
-    buf = io.BytesIO()
-    rgb.save(buf, format="PNG")
-    buf.seek(0)
-    return buf
 
 
 class _CropReportPDF(FPDF):
@@ -1109,7 +1084,7 @@ def generate_pdf_report(
     tank_size_liters: float,
     output_language: str,
 ) -> bytes:
-    """Build a complete multi-section PDF with embedded Original & Heatmap images."""
+    """Build an A4 PDF report using tempfile for safe image embedding."""
     pdf = _CropReportPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
@@ -1185,10 +1160,10 @@ def generate_pdf_report(
     pdf.set_text_color(20, 36, 28)
     pdf.multi_cell(0, 5.5, root_cause, new_x="LMARGIN", new_y="NEXT")
 
-    # 3. Embedded XAI Visual Comparison (Original + Heatmap Overlay)
+    # 3. Embedded XAI Visual Comparison using tempfile
     _pdf_section_heading(pdf, "3. Explainable AI (XAI) Leaf Analysis")
-    orig_img = severity.original_resized
-    heat_img = severity.heatmap_overlay_image
+    orig_img = severity.original_resized.convert("RGB")
+    heat_img = severity.heatmap_overlay_image.convert("RGB")
     aspect = orig_img.height / max(1.0, float(orig_img.width))
     box_w = 86.0
     box_h = box_w * aspect
@@ -1202,8 +1177,14 @@ def generate_pdf_report(
     img_y = pdf.get_y() + 1
     left_x = 14.0
     right_x = 110.0
-    pdf.image(_pil_to_png_stream(orig_img), x=left_x, y=img_y, w=box_w, h=box_h)
-    pdf.image(_pil_to_png_stream(heat_img), x=right_x, y=img_y, w=box_w, h=box_h)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        orig_path = os.path.join(tmpdir, "original_leaf.png")
+        heat_path = os.path.join(tmpdir, "heatmap_leaf.png")
+        orig_img.save(orig_path, format="PNG")
+        heat_img.save(heat_path, format="PNG")
+        pdf.image(orig_path, x=left_x, y=img_y, w=box_w, h=box_h)
+        pdf.image(heat_path, x=right_x, y=img_y, w=box_w, h=box_h)
 
     pdf.set_y(img_y + box_h + 1.5)
     pdf.set_font("helvetica", "I", 8.5)
@@ -1260,14 +1241,14 @@ def generate_pdf_report(
 
 
 # ---------------------------------------------------------------------------
-# Stage 7: Misty Forest Theme CSS & UI Helpers (100% Light/Dark Mode Safe)
+# Stage 7: Misty Forest Theme CSS & UI Helpers (Light & Dark Mode Safe)
 # ---------------------------------------------------------------------------
 def _inject_custom_css() -> None:
-    """Apply Misty Forest & Sage-Teal theme with strict dark-safe high contrast."""
+    """Apply Misty Forest & Sage-Teal theme with 100% dark-safe high contrast."""
     st.markdown(
         """
         <style>
-            /* 1. Rich Misty Forest & Sage-Teal Gradient Background */
+            /* 1. Misty Forest & Sage-Teal Gradient Background */
             .stApp {
                 background-color: #C7DDD2;
                 background-image:
@@ -1288,7 +1269,7 @@ def _inject_custom_css() -> None:
                 fill: #14241C !important;
             }
 
-            /* 2. Strict Dark-Text Contrast Rules */
+            /* 2. High-Contrast Dark Text Across Page */
             .stApp [data-testid="stMarkdownContainer"] p,
             .stApp [data-testid="stMarkdownContainer"] li,
             .stApp [data-testid="stCaptionContainer"] p,
@@ -1307,12 +1288,12 @@ def _inject_custom_css() -> None:
                 color: #1B4332 !important;
             }
 
-            /* Sidebar & Main Page Inline Code Badges */
+            /* Inline code badges */
             .stApp code,
             [data-testid="stSidebar"] code {
                 background-color: #D8E8DF !important;
                 color: #14241C !important;
-                border: 1px solid rgba(27, 67, 50, 0.20) !important;
+                border: 1px solid rgba(27, 67, 50, 0.22) !important;
                 padding: 0.12rem 0.40rem !important;
                 border-radius: 6px !important;
                 font-weight: 600 !important;
@@ -1343,7 +1324,7 @@ def _inject_custom_css() -> None:
                 color: #FFFFFF !important;
             }
 
-            /* 4. Warm-Ivory Frosted Glass Cards */
+            /* 4. Warm-Ivory Frosted Cards */
             .metric-card,
             .advisory-box,
             .method-card,
@@ -1491,9 +1472,9 @@ def _inject_custom_css() -> None:
             [data-testid="stFileUploaderDropzone"] button *,
             [data-testid="stCameraInput"] button,
             [data-testid="stCameraInput"] button * {
-                background: #FFFFFF !important;
-                color: #1B4332 !important;
-                border-color: #2D6A4F !important;
+                background: #1B4332 !important;
+                color: #FFFFFF !important;
+                border-color: #1B4332 !important;
                 border-radius: 8px !important;
                 font-weight: 600 !important;
             }
@@ -1539,40 +1520,31 @@ def _inject_custom_css() -> None:
                 background-color: #D8E8DF !important;
             }
 
-            /* 7. Forest Emerald Primary/Download Buttons & Frosted Sample Buttons */
-            .stButton > button[kind="primary"],
-            .stButton > button[data-testid="stBaseButton-primary"],
+            /* 7. Dark-Green Buttons with Crisp White Text (#FFFFFF !important) */
+            .stButton > button,
             .stDownloadButton > button,
-            .stDownloadButton > button *,
-            [data-testid="stFormSubmitButton"] button,
-            [data-testid="stFormSubmitButton"] button * {
+            [data-testid="stFormSubmitButton"] button {
                 background: linear-gradient(135deg, #1B4332 0%, #2D6A4F 100%) !important;
                 color: #FFFFFF !important;
-                border: none !important;
+                border: 1px solid #1B4332 !important;
                 border-radius: 10px !important;
                 font-weight: 600 !important;
-                box-shadow: 0 4px 14px rgba(27, 67, 50, 0.24) !important;
+                box-shadow: 0 4px 14px rgba(27, 67, 50, 0.22) !important;
             }
-            .stButton > button[kind="primary"] *,
-            .stButton > button[data-testid="stBaseButton-primary"] * {
+            .stButton > button *,
+            .stDownloadButton > button *,
+            [data-testid="stFormSubmitButton"] button * {
                 color: #FFFFFF !important;
             }
             .stButton > button[kind="secondary"],
             .stButton > button[data-testid="stBaseButton-secondary"] {
-                background: rgba(250, 252, 250, 0.94) !important;
-                color: #14241C !important;
-                border: 1px solid rgba(27, 67, 50, 0.30) !important;
-                border-radius: 10px !important;
-                font-weight: 600 !important;
-            }
-            .stButton > button[kind="secondary"] *,
-            .stButton > button[data-testid="stBaseButton-secondary"] * {
-                color: #14241C !important;
+                background: linear-gradient(135deg, #2D6A4F 0%, #3A7D5E 100%) !important;
+                border-color: #2D6A4F !important;
             }
 
             /* 8. Visible Rounded Pill Tabs */
             [data-baseweb="tab-list"] {
-                background: rgba(250, 252, 250, 0.58) !important;
+                background: rgba(250, 252, 250, 0.62) !important;
                 backdrop-filter: blur(8px);
                 padding: 0.4rem 0.5rem !important;
                 border-radius: 14px !important;
@@ -1713,7 +1685,7 @@ def _image_signature(image: Image.Image, label: str) -> str:
 
 
 def _render_sidebar() -> None:
-    """Render a clean farmer-friendly sidebar with zero API key prompts."""
+    """Render a clean, farmer-friendly sidebar with zero API key input or prompts."""
     with st.sidebar:
         st.markdown("### Severity Scale")
         st.markdown(
@@ -1797,7 +1769,6 @@ def _render_tab_diagnosis(api_key: str) -> None:
                 st.rerun()
         st.caption("Built-in sample leaves help demonstrate healthy, moderate, and severe cases immediately.")
 
-    # Field Context & Sprayer Inputs
     ctx1, ctx2, ctx3, ctx4, ctx5 = st.columns([1.1, 1.15, 1.0, 0.95, 1.0])
     with ctx1:
         growth_stage = st.selectbox("Crop Growth Stage", GROWTH_STAGES, index=1)
@@ -1853,11 +1824,10 @@ def _render_tab_diagnosis(api_key: str) -> None:
 
     if analyze_clicked:
         if not api_key:
-            st.error("AI Diagnosis service is temporarily unavailable. Please try again later.")
+            st.warning("AI Diagnosis service is not configured yet. Please contact the administrator.")
             st.session_state["active_analysis"] = None
             return
 
-        # Step A: AI-First Strict Crop/Leaf Validation & Pathology
         with st.spinner("Validating crop leaf & diagnosing disease..."):
             ai_res = analyze_crop_image(
                 image=selected_image,
@@ -1874,14 +1844,12 @@ def _render_tab_diagnosis(api_key: str) -> None:
 
         ai_data = ai_res["data"]
         if not ai_data.get("is_crop_or_leaf", False):
-            # STOP immediately on non-plant images: no severity, no masks, no history log
             st.session_state["active_analysis"] = {
                 "rejected": True,
                 "image_label": image_label,
             }
             st.session_state["qa_history"] = []
         else:
-            # Step B: Only run HSV Segmentation & Risk Scoring for verified crop/leaf photos
             with st.spinner("Measuring infected leaf area & generating XAI severity heatmap..."):
                 severity = assess_leaf_severity_xai(selected_image)
                 spread_risk = compute_spread_risk(
@@ -1936,13 +1904,13 @@ def _render_tab_diagnosis(api_key: str) -> None:
                 "Click **Analyze Crop Photo** to get:\n"
                 "- **AI Crop & Disease Check** with root-cause explanation\n"
                 "- **Exact Infected Area (%)** and **3-Stage XAI Heatmap**\n"
-                "- **Smart Spray Calculator** tailored to your acres & tank size\n"
+                "- **Smart Spray Tank Calculator** tailored to your acres & tank size\n"
                 "- **Action Plan in English, Hindi, or Marathi** + **AI Agronomist Q&A**"
             )
         return
 
     if bundle.get("rejected"):
-        st.error("No crop or leaf detected. Please upload a clear photo of a crop, plant, or leaf.")
+        st.warning("No crop or leaf detected. Please upload a clear photo of a crop, plant, or leaf.")
         st.image(selected_image, caption="Uploaded Image", width=320)
         return
 
@@ -1950,7 +1918,6 @@ def _render_tab_diagnosis(api_key: str) -> None:
     severity: SeverityAnalysis = bundle["severity"]
     spread_risk: SpreadRiskResult = bundle["spread_risk"]
 
-    # Calculate spray plan dynamically with current field_acres & tank_size_liters
     spray_plan = compute_spray_plan(
         field_acres=float(field_acres),
         tank_size_liters=float(tank_size_liters),
@@ -2066,17 +2033,17 @@ def _render_tab_diagnosis(api_key: str) -> None:
             theme=None,
         )
 
-    # 3. Farmer Action Plan & Smart Spray Calculator
+    # 3. Farmer Action Plan & Smart Spray Tank Calculator
     st.markdown(
-        f'<div class="section-title">3. Farmer Action Plan & Smart Spray Calculator ({bundle["output_language"]})</div>',
+        f'<div class="section-title">3. Farmer Action Plan & Smart Spray Tank Calculator ({bundle["output_language"]})</div>',
         unsafe_allow_html=True,
     )
     t_imm, t_org, t_chem, t_prev = st.tabs(
         [
-            "What to Do Today",
-            "Low-Cost Organic / Home Remedies",
+            "Immediate Action",
+            "Organic Remedies",
             "Chemical Treatment & Safety",
-            "Prevention for Next Season",
+            "Prevention",
         ]
     )
     with t_imm:
@@ -2096,9 +2063,8 @@ def _render_tab_diagnosis(api_key: str) -> None:
     with t_prev:
         _render_advisory_list(ai_data.get("prevention_tips", []), "Practice crop rotation and proper spacing.")
 
-    # Smart Spray Calculator Box
     st.markdown(
-        f'<div class="section-title">Smart Spray Dosage Calculator ({field_acres} Acres | {tank_size_liters}L Sprayer Tank)</div>',
+        f'<div class="section-title">Smart Spray Tank Calculator ({field_acres} Acres | {tank_size_liters}L Tank)</div>',
         unsafe_allow_html=True,
     )
     dose_val = float(spray_plan["dosage_per_liter"])
@@ -2163,7 +2129,7 @@ def _render_tab_diagnosis(api_key: str) -> None:
         if ok:
             st.session_state["qa_history"].append({"question": user_question.strip(), "answer": reply})
         else:
-            st.warning(reply)
+            st.error(reply)
 
     for item in reversed(st.session_state.get("qa_history", [])):
         st.markdown(
@@ -2176,7 +2142,6 @@ def _render_tab_diagnosis(api_key: str) -> None:
             unsafe_allow_html=True,
         )
 
-    # Save current spray calculator snapshot into bundle for Tab 3 PDF export
     bundle["spray_plan"] = spray_plan
     bundle["field_acres"] = float(field_acres)
     bundle["tank_size_liters"] = float(tank_size_liters)
@@ -2305,8 +2270,8 @@ def _render_tab_pdf_report() -> None:
 def _render_tab_methodology() -> None:
     st.markdown('<div class="section-title">System Architecture & Data Science Methodology (Viva / Evaluation)</div>', unsafe_allow_html=True)
     st.write(
-        "This system integrates **AI-First Vision Validation (`gemini-2.5-flash`)** with "
-        "**OpenCV-Free HSV Color-Space Segmentation** and a **Farmer Spray & Risk Engine**."
+        "This system integrates **AI-First Vision Validation (`gemini-2.5-flash` with `gemini-2.0-flash` fallback)** "
+        "with **OpenCV-Free HSV Color-Space Segmentation** and a **Farmer Spray & Risk Engine**."
     )
 
     m1, m2, m3 = st.columns(3)
@@ -2315,8 +2280,8 @@ def _render_tab_methodology() -> None:
             """
             <div class="method-card">
                 <h4>1. AI-First Guardrail & LLM</h4>
-                <p><b>Gemini 2.5 Flash</b> validates <code>is_crop_or_leaf</code> first using strict Pydantic JSON Schema (<code>response_mime_type="application/json"</code>).</p>
-                <p>Non-plant photos halt immediately before CV/history logging. Valid leaves receive pathology, root cause, generic medicine dosage, and multilingual advice.</p>
+                <p>Images are converted to RGB, resized to max 1024&times;1024, and sent as JPEG bytes to <b>Gemini 2.5 Flash</b> (with automatic <b>Gemini 2.0 Flash</b> fallback).</p>
+                <p>Strict <code>is_crop_or_leaf</code> validation rejects non-plant photos before segmentation or logging.</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2326,8 +2291,8 @@ def _render_tab_methodology() -> None:
             """
             <div class="method-card">
                 <h4>2. HSV Segmentation Math</h4>
-                <p>Vectorized <b>NumPy</b> maps RGB &rarr; HSV, rejecting neutral gray/white/black walls (<code>S &lt; 0.16</code>) and sky hues (170&deg;&ndash;335&deg;).</p>
-                <p>Splits leaf tissue into <b>Healthy Green</b> (66&deg;&ndash;166&deg;), <b>Chlorosis</b> (34&deg;&ndash;66&deg;), and <b>Necrosis</b> (&lt;34&deg;, &gt;335&deg;, or leaf-core dark spots).</p>
+                <p>Vectorized <b>NumPy</b> resizes leaves to 512&times;512 and maps RGB &rarr; HSV, filtering neutral walls (<code>S &lt; 0.16</code>) and sky hues (170&deg;&ndash;335&deg;).</p>
+                <p>Classifies leaf pixels into <b>Healthy Green</b> (66&deg;&ndash;166&deg;), <b>Chlorosis</b> (34&deg;&ndash;66&deg;), and <b>Necrosis</b> (&lt;34&deg;, &gt;335&deg;, or leaf-core spots).</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2336,9 +2301,9 @@ def _render_tab_methodology() -> None:
         st.markdown(
             """
             <div class="method-card">
-                <h4>3. Spray & Spread Risk Engine</h4>
+                <h4>3. Spray &amp; Spread Risk Engine</h4>
                 <p><b>Spread Risk (0&ndash;100)</b> fuses Infected %, Weather &times; Pathogen dynamics, and Growth Stage vulnerability.</p>
-                <p><b>Spray Calculator</b> scales water per acre by growth stage and computes exact tank counts &amp; total medicine from AI g/L or ml/L dosage.</p>
+                <p><b>Spray Tank Calculator</b> scales water per acre by growth stage and computes exact tank counts &amp; total medicine from AI dosage.</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2348,19 +2313,20 @@ def _render_tab_methodology() -> None:
     st.code(
         "Input Leaf Photo (Upload / Live Camera / Demo Sample) + Field Context (Stage, Weather, Acres, Tank, Language)\n"
         "  │\n"
-        "  ├──> [Stage 1: AI-First Gate & Pathology — Gemini 2.5 Flash JSON Schema]\n"
-        "  │       ├─ is_crop_or_leaf == False  ──> STOP IMMEDIATELY (Polite rejection; no CV or history)\n"
+        "  ├──> [Stage 1: AI-First Gate & Pathology — Gemini 2.5 Flash -> 2.0 Flash Fallback]\n"
+        "  │       ├─ JPEG Bytes (<=1024x1024) + Safe JSON Parsing\n"
+        "  │       ├─ is_crop_or_leaf == False  ──> STOP IMMEDIATELY (Warning; no CV or history)\n"
         "  │       └─ is_crop_or_leaf == True   ──> Crop, Disease, Pathogen, Root Cause, Yield Impact, Dosage\n"
         "  │\n"
-        "  ├──> [Stage 2: Pillow + NumPy HSV Segmentation (Neutral Wall/Sky Filtered)]\n"
+        "  ├──> [Stage 2: Pillow + NumPy HSV Segmentation (<=512x512, Neutral Bg Filtered)]\n"
         "  │       ├─ Healthy Green | Chlorosis (Yellow) | Necrosis (Red/Brown)\n"
-        "  │       ├─ Infected Area % = (Diseased Leaf Pixels / Total Leaf Pixels) * 100\n"
+        "  │       ├─ Infected Area % = (Diseased Leaf Pixels / max(Total Leaf Pixels, 1)) * 100\n"
         "  │       └─ XAI Visuals: Original Leaf | Binary Lesion Mask | Red/Yellow/Green Heatmap\n"
         "  │\n"
         "  └──> [Stage 3: Decision Support, Analytics & Export]\n"
-        "          ├─ Smart Spray Calculator (Total Water, Sprayer Tanks, Total Medicine)\n"
+        "          ├─ Smart Spray Tank Calculator (Total Water, Sprayer Tanks, Total Medicine)\n"
         "          ├─ Multilingual Advisory + Follow-up AI Agronomist Q&A\n"
-        "          └─ Session Field History (CSV) & Latin-1 Safe fpdf2 PDF Report with Embedded Images",
+        "          └─ Session Field History (CSV) & Latin-1 Safe fpdf2 PDF Report with Tempfile Images",
         language="text",
     )
 
@@ -2369,10 +2335,10 @@ def _render_tab_methodology() -> None:
         pd.DataFrame(
             [
                 {"Layer": "Web UI & Camera", "Library": "streamlit", "Role": "4-tab dashboard, live camera, file uploader, silent secrets"},
-                {"Layer": "Vision AI & Q&A", "Library": "google-genai (gemini-2.5-flash)", "Role": "AI-first crop guardrail, pathology, dosage & multilingual Q&A"},
+                {"Layer": "Vision AI & Q&A", "Library": "google-genai", "Role": "gemini-2.5-flash (+ 2.0 fallback) JPEG Vision, JSON pathology & Q&A"},
                 {"Layer": "Computer Vision (XAI)", "Library": "pillow + numpy", "Role": "OpenCV-free HSV segmentation with background rejection & heatmaps"},
                 {"Layer": "Analytics & Charts", "Library": "plotly + pandas", "Role": "Severity gauge, pixel donut chart, scan history & CSV export"},
-                {"Layer": "PDF Export", "Library": "fpdf2", "Role": "Latin-1 sanitized A4 report with embedded XAI leaf visuals"},
+                {"Layer": "PDF Export", "Library": "fpdf2", "Role": "Latin-1 sanitized A4 report with tempfile-embedded XAI leaf visuals"},
             ]
         )
     )
@@ -2390,7 +2356,7 @@ def main() -> None:
         """
         <div class="hero-banner">
             <h1>AI-Based Crop Disease Detection, Severity Assessment & Smart Advisory System</h1>
-            <p>Upload a leaf photo or use your live camera for instant AI disease detection, HSV lesion severity measurement, smart spray dosing, and multilingual agronomy guidance.</p>
+            <p>Upload a leaf photo or use your live camera for instant AI disease detection, HSV lesion severity measurement, smart spray tank dosing, and multilingual agronomy guidance.</p>
         </div>
         """,
         unsafe_allow_html=True,

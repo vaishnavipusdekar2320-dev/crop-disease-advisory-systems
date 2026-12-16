@@ -1,8 +1,7 @@
-streamlit
-google-genai
-pillow
-numpy
-plotly
-fpdf2
-pandas
-python-dotenv
+streamlit>=1.38.0
+google-genai>=1.0.0
+pillow>=10.0.0
+numpy>=1.26.0
+plotly>=5.20.0
+fpdf2>=2.7.9
+pandas>=2.2.0
