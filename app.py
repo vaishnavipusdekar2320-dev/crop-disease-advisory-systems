@@ -135,6 +135,20 @@ class CropDiagnosisResult(BaseModel):
     )
     confidence_score: int = Field(default=0, ge=0, le=100)
     confidence_label: Literal["High", "Medium", "Low"] = Field(default="Medium")
+    yield_loss_risk_pct: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="Estimated crop yield loss risk percentage (0 to 100) if left untreated.",
+    )
+    action_urgency: Literal[
+        "Immediate - within 24h",
+        "Moderate - within 3-5 days",
+        "Routine Monitoring",
+    ] = Field(
+        default="Routine Monitoring",
+        description="Recommended intervention urgency window based on severity, growth stage, and weather.",
+    )
     visual_symptoms: list[str] = Field(
         default_factory=list,
         description="2 to 4 concise visual symptoms observed on the leaf (in requested output language).",
@@ -510,6 +524,8 @@ def _build_gemini_prompt(
         f"- Quantitative CV Estimate: ~{severity_pct:.1f}% discolored/infected area ({severity_level}).\n"
         "- Identify crop_name and disease_name (or 'Healthy') in English.\n"
         "- Classify pathogen_type strictly as: Fungal, Bacterial, Viral, Pest, Nutrient Deficiency, or None.\n"
+        "- Estimate yield_loss_risk_pct (0 to 100) if untreated and action_urgency strictly as one of: "
+        "'Immediate - within 24h', 'Moderate - within 3-5 days', or 'Routine Monitoring'.\n"
         "- Tailor immediate_actions, organic_remedies, chemical_treatments (with active ingredients & precautions), "
         "chemical_safety_warning, and prevention_tips specifically to the growth stage and weather conditions.\n"
         f"- {bilingual_rule}\n"
@@ -597,6 +613,57 @@ def analyze_crop_image(
 
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "error": _classify_api_error(exc), "data": None}
+
+
+def ask_ai_agronomist(
+    question: str,
+    api_key: str,
+    diagnosis: dict[str, Any],
+    severity: SeverityAnalysis,
+    spread_risk: SpreadRiskResult,
+    growth_stage: str,
+    weather: str,
+    output_language: str,
+) -> tuple[bool, str]:
+    """Answer follow-up farmer/student questions grounded in the active diagnosis."""
+    cleaned_key = (api_key or "").strip()
+    if not cleaned_key:
+        return False, "Please enter your Gemini API key in the sidebar to ask the AI Agronomist."
+
+    cleaned_q = (question or "").strip()
+    if not cleaned_q:
+        return False, "Please enter a question first."
+
+    prompt = (
+        "You are an expert agricultural extension agronomist answering a follow-up question "
+        "about a recently diagnosed crop leaf.\n\n"
+        f"Active Case Context:\n"
+        f"- Crop: {diagnosis.get('crop_name', 'Unknown')}\n"
+        f"- Disease/Status: {diagnosis.get('disease_name', 'Unknown')} ({diagnosis.get('pathogen_type', 'None')})\n"
+        f"- Measured Severity: {severity.infected_pct:.1f}% infected ({severity.severity_level}; "
+        f"Chlorosis {severity.chlorosis_pct:.1f}%, Necrosis {severity.necrosis_pct:.1f}%)\n"
+        f"- Spread Risk: {spread_risk.risk_level} ({spread_risk.risk_score}/100)\n"
+        f"- Yield Loss Risk: {diagnosis.get('yield_loss_risk_pct', 0)}% | "
+        f"Action Urgency: {diagnosis.get('action_urgency', 'Routine Monitoring')}\n"
+        f"- Field Conditions: Growth Stage = {growth_stage}, Weather = {weather}\n\n"
+        f"User Question: {cleaned_q}\n\n"
+        f"Respond concisely (3-6 practical sentences or bullet points) in {output_language}. "
+        "Include safety reminders if discussing sprays. Do not use emojis."
+    )
+
+    try:
+        client = genai.Client(api_key=cleaned_key)
+        response = client.models.generate_content(
+            model=MODEL_NAME,
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=0.3),
+        )
+        answer = (getattr(response, "text", None) or "").strip()
+        if not answer:
+            return False, "The AI Agronomist returned an empty reply. Please try rephrasing your question."
+        return True, answer
+    except Exception as exc:  # noqa: BLE001
+        return False, _classify_api_error(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -1027,6 +1094,8 @@ def generate_pdf_report(
             f"Healthy: {severity.healthy_pct:.1f}% | Chlorosis: {severity.chlorosis_pct:.1f}% | Necrosis: {severity.necrosis_pct:.1f}%",
         ),
         ("Disease Spread Risk", f"{spread_risk.risk_level} ({spread_risk.risk_score}/100)"),
+        ("Est. Yield Impact Risk", f"{diagnosis.get('yield_loss_risk_pct', 0)}%"),
+        ("Action Urgency", diagnosis.get("action_urgency", "Routine Monitoring")),
     ]
     for label, val in summary_rows:
         pdf.set_x(12)
@@ -1108,103 +1177,122 @@ def generate_pdf_report(
 # Stage 7: Streamlit UI Helpers & Custom Theme CSS
 # ---------------------------------------------------------------------------
 def _inject_custom_css() -> None:
-    """Apply the Botanical Mesh Glow theme with guaranteed high-contrast text in Light & Dark modes."""
+    """Apply the Misty Forest & Sage-Teal theme with strict Light/Dark contrast protection."""
     st.markdown(
         """
         <style>
-            /* 1. Botanical Mesh Glow Background */
+            /* 1. Rich Misty Forest & Sage-Teal Gradient Background */
             .stApp {
-                background-color: #F6F8F2;
+                background-color: #C7DDD2;
                 background-image:
-                    radial-gradient(at 10% 15%, rgba(216, 243, 220, 0.88) 0px, transparent 52%),
-                    radial-gradient(at 88% 12%, rgba(250, 243, 224, 0.92) 0px, transparent 48%),
-                    radial-gradient(at 78% 82%, rgba(183, 228, 199, 0.75) 0px, transparent 54%),
-                    radial-gradient(at 18% 85%, rgba(233, 245, 219, 0.88) 0px, transparent 50%);
+                    radial-gradient(at 14% 16%, rgba(45, 106, 79, 0.22) 0px, transparent 50%),
+                    radial-gradient(at 86% 82%, rgba(27, 67, 50, 0.18) 0px, transparent 52%),
+                    linear-gradient(135deg, #D2E5DC 0%, #BBD6CA 50%, #DCE8E0 100%);
                 background-attachment: fixed;
                 color: #14241C;
             }
             [data-testid="stHeader"] {
-                background: rgba(246, 248, 242, 0.65) !important;
+                background: rgba(210, 229, 220, 0.72) !important;
                 backdrop-filter: blur(8px);
                 -webkit-backdrop-filter: blur(8px);
             }
-            [data-testid="stHeader"] button, [data-testid="stHeader"] svg {
+            [data-testid="stHeader"] button,
+            [data-testid="stHeader"] svg {
                 color: #14241C !important;
                 fill: #14241C !important;
             }
 
-            /* 2. Guaranteed Dark-Safe High-Contrast Typography */
-            .stApp .stMarkdown,
-            .stApp .stMarkdown p,
-            .stApp .stMarkdown li,
-            .stApp .stMarkdown span,
+            /* 2. Guaranteed High-Contrast Typography (Excluding Hero Banner & Active Buttons) */
+            .stApp [data-testid="stMarkdownContainer"] p,
+            .stApp [data-testid="stMarkdownContainer"] li,
             .stApp [data-testid="stCaptionContainer"] p,
             .stApp [data-testid="stWidgetLabel"] label,
             .stApp [data-testid="stWidgetLabel"] p,
-            .stApp [data-testid="stImageCaption"] {
+            .stApp [data-testid="stImageCaption"],
+            .stApp [data-testid="stRadio"] label,
+            .stApp [data-testid="stRadio"] p,
+            .stApp [data-testid="stRadio"] span {
                 color: #14241C !important;
             }
-            .stApp h1, .stApp h2, .stApp h3, .stApp h4 {
+            .stApp [data-testid="stMarkdownContainer"] h1,
+            .stApp [data-testid="stMarkdownContainer"] h2,
+            .stApp [data-testid="stMarkdownContainer"] h3,
+            .stApp [data-testid="stMarkdownContainer"] h4 {
                 color: #1B4332 !important;
             }
 
-            /* 3. Forest Emerald Hero Banner */
-            .hero-banner {
-                background: linear-gradient(135deg, #1B4332 0%, #2D6A4F 62%, #40916C 100%);
-                color: #FFFFFF !important;
-                padding: 1.45rem 1.9rem;
-                border-radius: 16px;
-                margin-bottom: 1.15rem;
-                box-shadow: 0 10px 28px rgba(27, 67, 50, 0.20);
-                border: 1px solid rgba(255, 255, 255, 0.18);
+            /* Inline code badges (sidebar & main page) */
+            .stApp code,
+            [data-testid="stSidebar"] code {
+                background-color: #D8E8DF !important;
+                color: #14241C !important;
+                border: 1px solid rgba(27, 67, 50, 0.20) !important;
+                padding: 0.12rem 0.40rem !important;
+                border-radius: 6px !important;
+                font-weight: 600 !important;
             }
-            .hero-banner h1 {
+
+            /* 3. Forest Emerald Hero Banner — Crisp White Text Forced */
+            .stApp .hero-banner {
+                background: linear-gradient(135deg, #163829 0%, #1B4332 55%, #2D6A4F 100%) !important;
+                color: #FFFFFF !important;
+                padding: 1.5rem 1.95rem;
+                border-radius: 16px;
+                margin-bottom: 1.2rem;
+                box-shadow: 0 12px 30px rgba(20, 36, 28, 0.22);
+                border: 1px solid rgba(255, 255, 255, 0.20);
+            }
+            .stApp .hero-banner h1,
+            .stApp [data-testid="stMarkdownContainer"] .hero-banner h1 {
                 margin: 0;
-                font-size: 1.78rem;
+                font-size: 1.8rem;
                 font-weight: 700;
                 color: #FFFFFF !important;
             }
-            .hero-banner p {
-                margin: 0.42rem 0 0 0;
-                font-size: 0.96rem;
-                color: #E8F5EC !important;
+            .stApp .hero-banner p,
+            .stApp [data-testid="stMarkdownContainer"] .hero-banner p,
+            .stApp .hero-banner span {
+                margin: 0.45rem 0 0 0;
+                font-size: 0.97rem;
+                color: #F0F9F3 !important;
             }
 
-            /* 4. Frosted White Glass Cards */
+            /* 4. Warm-Ivory Frosted Cards */
             .metric-card,
             .advisory-box,
-            .method-card {
-                background: rgba(255, 255, 255, 0.88);
+            .method-card,
+            .qa-card {
+                background: rgba(250, 252, 250, 0.92) !important;
                 backdrop-filter: blur(10px);
                 -webkit-backdrop-filter: blur(10px);
-                border: 1px solid rgba(45, 106, 79, 0.18);
+                border: 1px solid rgba(27, 67, 50, 0.20);
                 border-radius: 12px;
-                box-shadow: 0 8px 24px rgba(27, 67, 50, 0.06);
+                box-shadow: 0 8px 22px rgba(20, 36, 28, 0.08);
                 color: #14241C !important;
             }
             .metric-card {
                 border-left: 5px solid #2D6A4F;
-                padding: 0.95rem 1.08rem;
+                padding: 0.95rem 1.05rem;
                 height: 100%;
             }
             .metric-label {
                 font-size: 0.74rem;
                 text-transform: uppercase;
                 letter-spacing: 0.06em;
-                color: #3A5446 !important;
+                color: #365243 !important;
                 font-weight: 700;
                 margin-bottom: 0.22rem;
             }
             .metric-value {
-                font-size: 1.24rem;
+                font-size: 1.18rem;
                 font-weight: 700;
                 color: #14241C !important;
                 line-height: 1.25;
             }
             .metric-sub {
                 font-size: 0.8rem;
-                color: #3A5446 !important;
-                margin-top: 0.2rem;
+                color: #365243 !important;
+                margin-top: 0.22rem;
             }
             .advisory-box {
                 padding: 1.1rem 1.3rem;
@@ -1216,11 +1304,25 @@ def _inject_custom_css() -> None:
                 color: #14241C !important;
                 line-height: 1.52;
             }
+            .qa-card {
+                padding: 1rem 1.2rem;
+                margin-bottom: 0.7rem;
+                border-left: 4px solid #1B4332;
+            }
+            .qa-question {
+                font-weight: 700;
+                color: #1B4332 !important;
+                margin-bottom: 0.35rem;
+            }
+            .qa-answer {
+                color: #14241C !important;
+                line-height: 1.52;
+            }
             .section-title {
                 font-size: 1.14rem;
                 font-weight: 700;
                 color: #1B4332 !important;
-                margin-top: 0.65rem;
+                margin-top: 0.7rem;
                 margin-bottom: 0.6rem;
             }
             .method-card {
@@ -1232,21 +1334,20 @@ def _inject_custom_css() -> None:
                 margin-top: 0;
                 margin-bottom: 0.45rem;
             }
-            .method-card p, .method-card code {
+            .method-card p {
                 color: #14241C !important;
             }
-            .method-card code {
-                background: rgba(216, 243, 220, 0.65);
-                padding: 0.1rem 0.35rem;
-                border-radius: 5px;
-            }
 
-            /* 5. Sidebar Styling (Soft Sage/Cream + Dark Text) */
+            /* 5. Sidebar Styling */
             [data-testid="stSidebar"] {
-                background: linear-gradient(180deg, #F5F7F0 0%, #E7F2E8 55%, #DFECE2 100%) !important;
-                border-right: 1px solid rgba(45, 106, 79, 0.18);
+                background: linear-gradient(180deg, #EBF3EE 0%, #D7E7DE 58%, #CBE0D5 100%) !important;
+                border-right: 1px solid rgba(27, 67, 50, 0.22);
             }
-            [data-testid="stSidebar"] * {
+            [data-testid="stSidebar"] p,
+            [data-testid="stSidebar"] li,
+            [data-testid="stSidebar"] span,
+            [data-testid="stSidebar"] label,
+            [data-testid="stSidebar"] div {
                 color: #14241C !important;
             }
             [data-testid="stSidebar"] h1,
@@ -1255,88 +1356,107 @@ def _inject_custom_css() -> None:
                 color: #1B4332 !important;
             }
             [data-testid="stSidebar"] [data-testid="stMetric"] {
-                background: rgba(255, 255, 255, 0.85);
-                backdrop-filter: blur(8px);
-                border: 1px solid rgba(45, 106, 79, 0.16);
+                background: rgba(250, 252, 250, 0.92);
+                border: 1px solid rgba(27, 67, 50, 0.18);
                 border-radius: 10px;
                 padding: 0.65rem 0.85rem;
             }
             [data-testid="stSidebar"] a {
                 color: #1B4332 !important;
-                font-weight: 600;
+                font-weight: 700;
             }
 
-            /* 6. File Uploader, Inputs & Dropdowns */
-            [data-testid="stFileUploader"] {
-                background: rgba(255, 255, 255, 0.88) !important;
+            /* 6. File Uploader, Camera Input, Inputs & Dropdowns */
+            [data-testid="stFileUploader"],
+            [data-testid="stCameraInput"] {
+                background: rgba(250, 252, 250, 0.92) !important;
                 backdrop-filter: blur(10px);
                 -webkit-backdrop-filter: blur(10px);
-                border: 1px solid rgba(45, 106, 79, 0.18) !important;
+                border: 1px solid rgba(27, 67, 50, 0.20) !important;
                 border-radius: 14px !important;
                 padding: 0.85rem !important;
-                box-shadow: 0 8px 24px rgba(27, 67, 50, 0.05);
+                box-shadow: 0 8px 22px rgba(20, 36, 28, 0.06);
             }
             [data-testid="stFileUploaderDropzone"] {
-                background: rgba(247, 250, 246, 0.90) !important;
-                border: 1.5px dashed rgba(45, 106, 79, 0.42) !important;
+                background: #F4F9F6 !important;
+                border: 1.5px dashed rgba(27, 67, 50, 0.42) !important;
                 border-radius: 10px !important;
             }
             [data-testid="stFileUploader"] *,
-            [data-testid="stFileUploaderDropzone"] * {
+            [data-testid="stFileUploaderDropzone"] *,
+            [data-testid="stCameraInput"] * {
                 color: #14241C !important;
             }
             [data-testid="stFileUploaderDropzone"] button,
-            [data-testid="stFileUploaderDropzone"] button * {
+            [data-testid="stFileUploaderDropzone"] button *,
+            [data-testid="stCameraInput"] button,
+            [data-testid="stCameraInput"] button * {
                 background: #FFFFFF !important;
                 color: #1B4332 !important;
                 border-color: #2D6A4F !important;
                 border-radius: 8px !important;
                 font-weight: 600 !important;
             }
+
+            [data-baseweb="select"],
             [data-baseweb="select"] > div,
+            [data-baseweb="select"] div,
+            [data-baseweb="base-input"],
+            [data-baseweb="base-input"] > div,
+            [data-baseweb="input"],
             [data-baseweb="input"] > div {
-                background: rgba(255, 255, 255, 0.92) !important;
-                border: 1px solid rgba(45, 106, 79, 0.26) !important;
-                border-radius: 9px !important;
+                background-color: #FAFDFB !important;
                 color: #14241C !important;
             }
+            [data-baseweb="select"] > div,
+            [data-baseweb="input"] > div {
+                border: 1px solid rgba(27, 67, 50, 0.30) !important;
+                border-radius: 9px !important;
+            }
             [data-baseweb="select"] *,
-            [data-baseweb="input"] input {
+            [data-baseweb="input"] input,
+            .stTextInput input {
                 color: #14241C !important;
                 -webkit-text-fill-color: #14241C !important;
+                caret-color: #14241C !important;
+            }
+            [data-baseweb="select"] svg {
+                fill: #14241C !important;
+                color: #14241C !important;
             }
             [data-baseweb="popover"],
             [role="listbox"],
             [role="listbox"] li {
-                background: #FFFFFF !important;
+                background-color: #FAFDFB !important;
                 color: #14241C !important;
             }
             [role="listbox"] li:hover {
-                background: #E8F5EC !important;
+                background-color: #D8E8DF !important;
             }
 
-            /* 7. Forest Emerald Primary & Frosted Secondary Buttons */
+            /* 7. Primary & Secondary Buttons */
             button[kind="primary"],
             button[data-testid="stBaseButton-primary"],
             [data-testid="stDownloadButton"] button[kind="primary"],
-            [data-testid="stDownloadButton"] button[data-testid="stBaseButton-primary"] {
+            [data-testid="stDownloadButton"] button[data-testid="stBaseButton-primary"],
+            [data-testid="stFormSubmitButton"] button {
                 background: linear-gradient(135deg, #1B4332 0%, #2D6A4F 100%) !important;
                 color: #FFFFFF !important;
                 border: none !important;
                 border-radius: 10px !important;
                 font-weight: 600 !important;
-                box-shadow: 0 4px 14px rgba(27, 67, 50, 0.22) !important;
+                box-shadow: 0 4px 14px rgba(27, 67, 50, 0.24) !important;
             }
             button[kind="primary"] *,
-            button[data-testid="stBaseButton-primary"] * {
+            button[data-testid="stBaseButton-primary"] *,
+            [data-testid="stFormSubmitButton"] button * {
                 color: #FFFFFF !important;
             }
             button[kind="secondary"],
             button[data-testid="stBaseButton-secondary"] {
-                background: rgba(255, 255, 255, 0.90) !important;
-                backdrop-filter: blur(8px);
+                background: rgba(250, 252, 250, 0.92) !important;
                 color: #14241C !important;
-                border: 1px solid rgba(45, 106, 79, 0.28) !important;
+                border: 1px solid rgba(27, 67, 50, 0.30) !important;
                 border-radius: 10px !important;
                 font-weight: 600 !important;
             }
@@ -1345,40 +1465,50 @@ def _inject_custom_css() -> None:
                 color: #14241C !important;
             }
 
-            /* 8. Tabs, Expanders, Alerts, Tables & Code */
+            /* 8. Pill Tabs — Crisp Active & Inactive Contrast */
             [data-baseweb="tab-list"] {
-                background: rgba(255, 255, 255, 0.65);
+                background: rgba(250, 252, 250, 0.55) !important;
                 backdrop-filter: blur(8px);
-                padding: 0.3rem 0.45rem;
-                border-radius: 12px;
-                border: 1px solid rgba(45, 106, 79, 0.16);
-                gap: 0.35rem;
+                padding: 0.4rem 0.5rem !important;
+                border-radius: 14px !important;
+                border: 1px solid rgba(27, 67, 50, 0.18) !important;
+                gap: 0.45rem !important;
             }
             [data-baseweb="tab"] {
-                color: #2B4538 !important;
-                border-radius: 8px !important;
-                padding: 0.45rem 0.85rem !important;
+                background: rgba(255, 255, 255, 0.78) !important;
+                border: 1px solid rgba(27, 67, 50, 0.20) !important;
+                border-radius: 10px !important;
+                color: #14241C !important;
+                font-weight: 700 !important;
+                padding: 0.5rem 0.95rem !important;
             }
-            [data-baseweb="tab"] * {
-                color: inherit !important;
+            [data-baseweb="tab"] *,
+            [data-baseweb="tab"] p {
+                color: #14241C !important;
+                font-weight: 700 !important;
             }
             [data-baseweb="tab"][aria-selected="true"] {
-                background: rgba(255, 255, 255, 0.94) !important;
-                color: #1B4332 !important;
-                font-weight: 700 !important;
-                box-shadow: 0 2px 8px rgba(27, 67, 50, 0.08);
+                background: #1B4332 !important;
+                border-color: #1B4332 !important;
+                color: #FFFFFF !important;
+                box-shadow: 0 4px 12px rgba(27, 67, 50, 0.25) !important;
+            }
+            [data-baseweb="tab"][aria-selected="true"] *,
+            [data-baseweb="tab"][aria-selected="true"] p {
+                color: #FFFFFF !important;
             }
             [data-baseweb="tab-highlight"] {
-                background-color: #2D6A4F !important;
+                background-color: transparent !important;
+                height: 0 !important;
             }
 
+            /* 9. Expanders & Alerts (Light-Tinted Info/Success/Warning/Error) */
             [data-testid="stExpander"] {
-                background: rgba(255, 255, 255, 0.88) !important;
+                background: rgba(250, 252, 250, 0.92) !important;
                 backdrop-filter: blur(10px);
-                -webkit-backdrop-filter: blur(10px);
-                border: 1px solid rgba(45, 106, 79, 0.18) !important;
+                border: 1px solid rgba(27, 67, 50, 0.20) !important;
                 border-radius: 12px !important;
-                box-shadow: 0 6px 18px rgba(27, 67, 50, 0.05);
+                box-shadow: 0 6px 18px rgba(20, 36, 28, 0.06);
             }
             [data-testid="stExpander"] summary,
             [data-testid="stExpander"] summary *,
@@ -1386,29 +1516,61 @@ def _inject_custom_css() -> None:
                 color: #14241C !important;
             }
 
-            [data-testid="stAlert"] {
-                background: rgba(255, 255, 255, 0.90) !important;
-                backdrop-filter: blur(10px);
-                border: 1px solid rgba(45, 106, 79, 0.22) !important;
-                border-radius: 10px !important;
+            [data-testid="stAlert"],
+            [data-testid="stAlert"] > div {
+                background-color: #E8F3EC !important;
+                border: 1px solid rgba(27, 67, 50, 0.24) !important;
+                border-radius: 11px !important;
             }
-            [data-testid="stAlert"] * {
+            [data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]),
+            [data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) > div {
+                background-color: #E8F3EC !important;
+                border-left: 5px solid #2D6A4F !important;
+            }
+            [data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]),
+            [data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) > div {
+                background-color: #D8F3DC !important;
+                border-left: 5px solid #1B4332 !important;
+            }
+            [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]),
+            [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) > div {
+                background-color: #FEF3C7 !important;
+                border-left: 5px solid #D97706 !important;
+            }
+            [data-testid="stAlert"]:has([data-testid="stAlertContentError"]),
+            [data-testid="stAlert"]:has([data-testid="stAlertContentError"]) > div {
+                background-color: #FEE2E2 !important;
+                border-left: 5px solid #DC2626 !important;
+            }
+            [data-testid="stAlert"] *,
+            [data-testid="stAlert"] p,
+            [data-testid="stAlert"] li,
+            [data-testid="stAlert"] strong,
+            [data-testid="stAlert"] svg {
                 color: #14241C !important;
+                fill: #14241C !important;
             }
 
+            /* 10. Tables, Forms & Code Blocks */
+            [data-testid="stForm"] {
+                background: rgba(250, 252, 250, 0.92) !important;
+                border: 1px solid rgba(27, 67, 50, 0.20) !important;
+                border-radius: 12px !important;
+                padding: 1rem 1.15rem !important;
+            }
             [data-testid="stTable"] table,
             [data-testid="stTable"] th,
             [data-testid="stTable"] td {
-                background: rgba(255, 255, 255, 0.90) !important;
+                background: rgba(250, 252, 250, 0.94) !important;
                 color: #14241C !important;
-                border-color: rgba(45, 106, 79, 0.16) !important;
+                border-color: rgba(27, 67, 50, 0.16) !important;
             }
             [data-testid="stCode"],
             [data-testid="stCode"] pre,
             [data-testid="stCode"] code {
-                background: rgba(255, 255, 255, 0.90) !important;
+                background: rgba(250, 252, 250, 0.94) !important;
                 color: #14241C !important;
-                border: 1px solid rgba(45, 106, 79, 0.18) !important;
+                border: 1px solid rgba(27, 67, 50, 0.18) !important;
                 border-radius: 12px !important;
             }
         </style>
@@ -1488,17 +1650,35 @@ def _render_sidebar() -> str:
 def _render_tab_diagnosis(api_key: str) -> None:
     st.session_state.setdefault("uploader_key", 0)
     st.session_state.setdefault("scan_history", [])
+    st.session_state.setdefault("qa_history", [])
+    if st.session_state.pop("force_upload_mode", False):
+        st.session_state["input_mode_radio"] = "Upload Photo"
 
     st.markdown('<div class="section-title">Step 1: Select Crop Image & Field Context</div>', unsafe_allow_html=True)
     upload_col, sample_col = st.columns([1.3, 1.3])
 
     with upload_col:
-        uploaded_file = st.file_uploader(
-            "Drag and drop a crop or leaf photo (JPG, PNG, WEBP)",
-            type=["jpg", "jpeg", "png", "webp"],
-            key=f"crop_uploader_{st.session_state['uploader_key']}",
-            help="Photograph a single leaf clearly against a contrasting surface for sharpest XAI masking.",
+        input_mode = st.radio(
+            "Image Capture Mode",
+            ["Upload Photo", "Live Camera"],
+            horizontal=True,
+            key="input_mode_radio",
         )
+        uploaded_file = None
+        camera_photo = None
+        if input_mode == "Upload Photo":
+            uploaded_file = st.file_uploader(
+                "Drag and drop a crop or leaf photo (JPG, PNG, WEBP)",
+                type=["jpg", "jpeg", "png", "webp"],
+                key=f"crop_uploader_{st.session_state['uploader_key']}",
+                help="Photograph a single leaf clearly against a contrasting surface for sharpest XAI masking.",
+            )
+        else:
+            camera_photo = st.camera_input(
+                "Capture a live crop or leaf photo",
+                key=f"crop_camera_{st.session_state['uploader_key']}",
+                help="Point your webcam or phone camera closely at a single crop leaf.",
+            )
 
     with sample_col:
         st.markdown("**Or launch a built-in demo sample:**")
@@ -1506,16 +1686,19 @@ def _render_tab_diagnosis(api_key: str) -> None:
         with b1:
             if st.button("Healthy Leaf", use_container_width=True):
                 st.session_state["active_sample"] = "healthy"
+                st.session_state["force_upload_mode"] = True
                 st.session_state["uploader_key"] += 1
                 st.rerun()
         with b2:
             if st.button("Early Blight", use_container_width=True):
                 st.session_state["active_sample"] = "moderate_blight"
+                st.session_state["force_upload_mode"] = True
                 st.session_state["uploader_key"] += 1
                 st.rerun()
         with b3:
             if st.button("Severe Rust", use_container_width=True):
                 st.session_state["active_sample"] = "severe_rust"
+                st.session_state["force_upload_mode"] = True
                 st.session_state["uploader_key"] += 1
                 st.rerun()
         st.caption("Synthetic biological samples generated cleanly via Pillow + NumPy.")
@@ -1532,28 +1715,35 @@ def _render_tab_diagnosis(api_key: str) -> None:
     selected_image: Image.Image | None = None
     image_label = ""
 
-    if uploaded_file is not None:
+    active_capture = camera_photo if input_mode == "Live Camera" else uploaded_file
+    if active_capture is not None:
         try:
-            selected_image = Image.open(uploaded_file)
+            selected_image = Image.open(active_capture)
             selected_image.load()
-            image_label = uploaded_file.name
+            image_label = "Live Camera Capture" if input_mode == "Live Camera" else active_capture.name
         except (UnidentifiedImageError, OSError):
-            st.error("Unable to read the uploaded file. Please upload a valid JPG, PNG, or WEBP image.")
+            st.error("Unable to read the captured image. Please try another valid JPG, PNG, or WEBP photo.")
             return
-    else:
+    elif input_mode == "Upload Photo":
         sample_key: SampleKey | None = st.session_state.get("active_sample")
         if sample_key in SAMPLE_OPTIONS:
             selected_image = generate_sample_leaf(sample_key)
             image_label = SAMPLE_OPTIONS[sample_key]["label"]
 
     if selected_image is None:
-        st.info("Upload a crop leaf photo or choose one of the **3 demo samples** above to begin.")
+        prompt_msg = (
+            "Allow camera access and capture a crop leaf photo above to begin."
+            if input_mode == "Live Camera"
+            else "Upload a crop leaf photo or choose one of the **3 demo samples** above to begin."
+        )
+        st.info(prompt_msg)
         return
 
     sig = _image_signature(selected_image, image_label)
     if st.session_state.get("last_sig") != sig:
         st.session_state["last_sig"] = sig
         st.session_state["active_analysis"] = None
+        st.session_state["qa_history"] = []
 
     btn_col, hint_col = st.columns([1.4, 2.6])
     with btn_col:
@@ -1584,7 +1774,7 @@ def _render_tab_diagnosis(api_key: str) -> None:
                 "error": (
                     "Gemini API key not configured. Displaying the 3-Stage XAI HSV Severity Pipeline "
                     "below—enter your free API key in the sidebar to unlock AI Disease Detection, "
-                    "Spread Risk scoring, and localized Smart Advisory."
+                    "Spread Risk scoring, Yield Impact Risk, and localized Smart Advisory."
                 ),
                 "data": None,
             }
@@ -1598,7 +1788,6 @@ def _render_tab_diagnosis(api_key: str) -> None:
                 pathogen_type=ai_data.get("pathogen_type", "None"),
                 growth_stage=growth_stage,
             )
-            # Log valid scan to Field History
             st.session_state["scan_history"].append(
                 {
                     "Scan #": len(st.session_state["scan_history"]) + 1,
@@ -1617,6 +1806,8 @@ def _render_tab_diagnosis(api_key: str) -> None:
                     "Weather": weather,
                     "Spread Risk": spread_risk.risk_level,
                     "Risk Score": spread_risk.risk_score,
+                    "Yield Impact Risk (%)": ai_data.get("yield_loss_risk_pct", 0),
+                    "Action Urgency": ai_data.get("action_urgency", "Routine Monitoring"),
                     "Language": output_language,
                 }
             )
@@ -1630,6 +1821,7 @@ def _render_tab_diagnosis(api_key: str) -> None:
             "output_language": output_language,
             "image_label": image_label,
         }
+        st.session_state["qa_history"] = []
 
     bundle: dict[str, Any] | None = st.session_state.get("active_analysis")
     if bundle is None:
@@ -1639,10 +1831,10 @@ def _render_tab_diagnosis(api_key: str) -> None:
         with p2:
             st.info(
                 "Click **Analyze Crop Photo** to run the full pipeline:\n"
-                "- **AI Validation & Pathology** (`gemini-2.5-flash`)\n"
+                "- **AI Validation, Yield Impact & Urgency** (`gemini-2.5-flash`)\n"
                 "- **3-Stage XAI Visuals** (Original + Binary Lesion Mask + Heatmap Overlay)\n"
                 "- **Spread Risk Score** combining severity, pathogen & weather\n"
-                "- **Localized Smart Advisory** & **Exportable PDF Report** (Tab 3)"
+                "- **Localized Smart Advisory**, **AI Agronomist Q&A** & **PDF Report**"
             )
         return
 
@@ -1664,12 +1856,12 @@ def _render_tab_diagnosis(api_key: str) -> None:
             st.image(selected_image, caption="Uploaded Image", width=320)
             return
 
-    # 1. AI Detection + Spread Risk Metrics
+    # 1. AI Detection + Yield Impact + Urgency + Spread Risk Metrics
     if ai_data is not None and spread_risk is not None:
-        st.markdown('<div class="section-title">1. AI Disease Detection & Spread Risk</div>', unsafe_allow_html=True)
-        c1, c2, c3, c4, c5 = st.columns(5)
+        st.markdown('<div class="section-title">1. AI Disease Detection, Yield Impact & Spread Risk</div>', unsafe_allow_html=True)
+        c1, c2, c3, c4 = st.columns(4)
         disease_name = ai_data.get("disease_name", "Unknown")
-        d_color = "#2E7D32" if disease_name.strip().lower() == "healthy" else "#C62828"
+        d_color = "#2D6A4F" if disease_name.strip().lower() == "healthy" else "#C62828"
 
         with c1:
             _render_metric_card("Crop", ai_data.get("crop_name", "Unknown"), "Detected species")
@@ -1679,17 +1871,41 @@ def _render_tab_diagnosis(api_key: str) -> None:
             _render_metric_card("Pathogen", ai_data.get("pathogen_type", "None"), "Causal agent", border_color="#8C6239")
         with c4:
             _render_metric_card(
-                "Confidence",
+                "AI Confidence",
                 f"{ai_data.get('confidence_score', 0)}%",
                 f"Level: {ai_data.get('confidence_label', 'Medium')}",
-                border_color="#1E4D2B",
+                border_color="#1B4332",
             )
-        with c5:
+
+        st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+        r1, r2, r3 = st.columns(3)
+        yield_risk = int(ai_data.get("yield_loss_risk_pct", 0))
+        yield_color = "#2D6A4F" if yield_risk <= 10 else ("#D97706" if yield_risk <= 35 else "#C62828")
+        urgency = ai_data.get("action_urgency", "Routine Monitoring")
+        urgency_color = (
+            "#C62828" if "Immediate" in urgency else ("#D97706" if "Moderate" in urgency else "#2D6A4F")
+        )
+
+        with r1:
             _render_metric_card(
                 "Spread Risk",
                 spread_risk.risk_level,
                 f"Risk Score: {spread_risk.risk_score}/100",
                 border_color=spread_risk.risk_color,
+            )
+        with r2:
+            _render_metric_card(
+                "Est. Yield Impact Risk",
+                f"{yield_risk}%",
+                "Projected untreated loss",
+                border_color=yield_color,
+            )
+        with r3:
+            _render_metric_card(
+                "Action Urgency",
+                urgency,
+                "Recommended response window",
+                border_color=urgency_color,
             )
 
         st.caption(f"**Risk Assessment Factor:** {spread_risk.rationale}")
@@ -1744,8 +1960,8 @@ def _render_tab_diagnosis(api_key: str) -> None:
             border_color="#5A6E5D",
         )
 
-    # 3. Context-Aware Smart Advisory
-    if ai_data is not None:
+    # 3. Context-Aware Smart Advisory & 4. Ask the AI Agronomist
+    if ai_data is not None and spread_risk is not None:
         st.markdown(
             f'<div class="section-title">3. Smart Advisory ({bundle["output_language"]} | {bundle["growth_stage"]} | {bundle["weather"]})</div>',
             unsafe_allow_html=True,
@@ -1763,6 +1979,46 @@ def _render_tab_diagnosis(api_key: str) -> None:
             _render_advisory_list(ai_data.get("chemical_treatments", []), "No chemical treatment needed.")
         with t_prev:
             _render_advisory_list(ai_data.get("prevention_tips", []), "Continue regular scouting and crop rotation.")
+
+        st.markdown('<div class="section-title">4. Ask the AI Agronomist (Follow-up Q&A)</div>', unsafe_allow_html=True)
+        with st.form(key="agronomist_qa_form", clear_on_submit=True):
+            qa_col1, qa_col2 = st.columns([3.2, 1.0])
+            with qa_col1:
+                user_question = st.text_input(
+                    "Ask any follow-up question about this crop, disease, or treatment",
+                    placeholder="e.g., Is neem oil safe during flowering, or what plant spacing helps prevent spread?",
+                )
+            with qa_col2:
+                st.markdown("<div style='height: 27px;'></div>", unsafe_allow_html=True)
+                ask_submitted = st.form_submit_button("Ask Agronomist", use_container_width=True)
+
+        if ask_submitted and user_question.strip():
+            with st.spinner("Consulting AI Agronomist..."):
+                ok, reply = ask_ai_agronomist(
+                    question=user_question,
+                    api_key=api_key,
+                    diagnosis=ai_data,
+                    severity=severity,
+                    spread_risk=spread_risk,
+                    growth_stage=bundle["growth_stage"],
+                    weather=bundle["weather"],
+                    output_language=bundle["output_language"],
+                )
+            if ok:
+                st.session_state["qa_history"].append({"question": user_question.strip(), "answer": reply})
+            else:
+                st.warning(reply)
+
+        for item in reversed(st.session_state.get("qa_history", [])):
+            st.markdown(
+                f"""
+                <div class="qa-card">
+                    <div class="qa-question">Q: {html.escape(item['question'])}</div>
+                    <div class="qa-answer">{html.escape(item['answer'])}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
 
 def _render_tab_history() -> None:
