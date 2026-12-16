@@ -1,0 +1,7 @@
+streamlit
+google-genai
+pillow
+numpy
+plotly
+fpdf2
+python-dotenv
